@@ -1,13 +1,47 @@
 import html
+import unicodedata
 from typing import Any
 
+TITLE_EMOJI = "🎁"
+
 TAGLINES = [
-    "Giveaway Voting • Tap to vote!",
-    "Vote for your favourite below!",
-    "Official Giveaway Poll • Vote now!",
-    "Support your favourite • Cast your vote!",
-    "Drop your vote below!",
+    "Vote for your favourite!",
+    "Join & vote your favourite!",
+    "Support your favourite • Vote now!",
+    "Giveaway Vote • Cast your vote!",
+    "Tap below & vote your favourite!",
 ]
+
+
+def _starts_with_emoji(text: str) -> bool:
+    if not text:
+        return False
+    ch = text[0]
+    return unicodedata.category(ch) == "So" or ord(ch) >= 0x1F300
+
+
+def _make_border(text: str) -> str:
+    width = 0.0
+    for ch in text:
+        cat = unicodedata.category(ch)
+        if cat in ("Mn", "Cf") or ch in ("\ufe0f", "\u200d"):
+            continue
+        if cat == "So" or ord(ch) >= 0x1F300:
+            width += 1.4
+        elif ch == " ":
+            width += 0.5
+        elif ch in "iIl1!.,:;|'":
+            width += 0.6
+        elif ch in "WMwm":
+            width += 1.4
+        elif ch.isupper():
+            width += 1.05
+        elif ch.isdigit():
+            width += 0.9
+        else:
+            width += 0.8
+    count = max(6, min(22, round(width)))
+    return "━" * count
 
 
 def make_btn(
@@ -47,15 +81,20 @@ def get_poll_tagline(poll: dict[str, Any]) -> str:
 
 
 def render_poll_text(poll: dict[str, Any]) -> str:
-    title = html.escape(poll.get("title", "Vote"))
-    border = "━━━━━━━━━━━━━━━━━━"
+    raw_title = (poll.get("title") or "Vote").strip() or "Vote"
+    display_title = raw_title if _starts_with_emoji(raw_title) else f"{TITLE_EMOJI} {raw_title}"
+    border = _make_border(display_title)
+    safe_title = html.escape(display_title)
+
     if poll.get("status") == "ended":
         top, winners = compute_winners(poll.get("candidates", []))
         if winners:
             wnames = html.escape(" & ".join(w["name"] for w in winners))
-            return f"<b>{title}</b>\n{border}\n<i>Voting Stopped • 🏆 {wnames} ({top})</i>"
-        return f"<b>{title}</b>\n{border}\n<i>Voting Stopped</i>"
-    return f"<b>{title}</b>\n{border}"
+            return f"<b>{safe_title}</b>\n{border}\n<i>Voting Stopped • 🏆 {wnames} ({top})</i>"
+        return f"<b>{safe_title}</b>\n{border}\n<i>Voting Stopped</i>"
+
+    tagline = html.escape(get_poll_tagline(poll))
+    return f"<b>{safe_title}</b>\n{border}\n<i>{tagline}</i>"
 
 
 def render_poll_keyboard(
