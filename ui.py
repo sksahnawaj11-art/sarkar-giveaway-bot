@@ -2,7 +2,7 @@ import html
 import unicodedata
 from typing import Any
 
-TITLE_EMOJI = "🎁"
+TITLE_EMOJI = "✨"
 
 TAGLINES = [
     "Vote for your favourite!",
@@ -13,11 +13,14 @@ TAGLINES = [
 ]
 
 
-def _starts_with_emoji(text: str) -> bool:
-    if not text:
-        return False
-    ch = text[0]
-    return unicodedata.category(ch) == "So" or ord(ch) >= 0x1F300
+def _ends_with_emoji(text: str) -> bool:
+    for ch in reversed(text.strip()):
+        if ch in ("\ufe0f", "\u200d") or unicodedata.category(ch) == "Mn":
+            continue
+        if 0x1F3FB <= ord(ch) <= 0x1F3FF:
+            continue
+        return unicodedata.category(ch) == "So" or ord(ch) >= 0x1F300
+    return False
 
 
 def _make_border(text: str) -> str:
@@ -82,7 +85,7 @@ def get_poll_tagline(poll: dict[str, Any]) -> str:
 
 def render_poll_text(poll: dict[str, Any]) -> str:
     raw_title = (poll.get("title") or "Vote").strip() or "Vote"
-    display_title = raw_title if _starts_with_emoji(raw_title) else f"{TITLE_EMOJI} {raw_title}"
+    display_title = raw_title if _ends_with_emoji(raw_title) else f"{raw_title} {TITLE_EMOJI}"
     border = _make_border(display_title)
     safe_title = html.escape(display_title)
 
@@ -90,11 +93,15 @@ def render_poll_text(poll: dict[str, Any]) -> str:
         top, winners = compute_winners(poll.get("candidates", []))
         if winners:
             wnames = html.escape(" & ".join(w["name"] for w in winners))
-            return f"<b>{safe_title}</b>\n{border}\n<i>Voting Stopped • 🏆 {wnames} ({top})</i>"
-        return f"<b>{safe_title}</b>\n{border}\n<i>Voting Stopped</i>"
+            return (
+                f"<b>{safe_title}</b>\n"
+                f"{border}\n"
+                f"<blockquote><i>Voting Stopped • 🏆 {wnames} ({top})</i></blockquote>"
+            )
+        return f"<b>{safe_title}</b>\n{border}\n<blockquote><i>Voting Stopped</i></blockquote>"
 
     tagline = html.escape(get_poll_tagline(poll))
-    return f"<b>{safe_title}</b>\n{border}\n<i>{tagline}</i>"
+    return f"<b>{safe_title}</b>\n{border}\n<blockquote><i>{tagline}</i></blockquote>"
 
 
 def render_poll_keyboard(
