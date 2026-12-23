@@ -1,6 +1,6 @@
 {
   "name": "Sarkar Giveaway Bot",
-  "description": "Telegram channel & group voting/giveaway bot with green inline buttons, live vote count, force join, and MongoDB.",
+  "description": "Telegram channel & group voting/giveaway bot with green inline buttons, live vote count, in-bot force-join/emoji/admin controls, and MongoDB.",
   "repository": "https://github.com/sksahnawaj11-art/sarkar-giveaway-bot",
   "keywords": ["telegram", "bot", "giveaway", "voting", "mongodb"],
   "env": {
@@ -9,7 +9,7 @@
       "required": true
     },
     "OWNER_ID": {
-      "description": "Apna Telegram numeric User ID",
+      "description": "Apna Telegram numeric User ID (Main Owner)",
       "required": true
     },
     "MONGO_URI": {
@@ -19,21 +19,6 @@
     "MONGO_DB_NAME": {
       "description": "Database ka naam (default: sarkar_giveaway)",
       "value": "sarkar_giveaway",
-      "required": false
-    },
-    "ADMIN_IDS": {
-      "description": "Extra admin User IDs comma se alag (optional)",
-      "value": "",
-      "required": false
-    },
-    "FORCE_JOIN_CHAT": {
-      "description": "Default force-join channel @username ya -100... ID (optional)",
-      "value": "",
-      "required": false
-    },
-    "VOTE_EMOJI_ID": {
-      "description": "Vote button ke liye custom Telegram premium emoji ID (optional)",
-      "value": "",
       "required": false
     }
   },

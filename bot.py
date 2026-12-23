@@ -4,12 +4,13 @@ import logging
 import re
 from typing import Any
 
-from config import ADMIN_IDS, BOT_TOKEN, DEFAULT_FORCE_JOIN, MONGO_DB_NAME, MONGO_URI
+from config import BOT_TOKEN, MONGO_DB_NAME, MONGO_URI, OWNER_ID
 from db import Database
 from tg import TelegramAPI
 from ui import (
     compute_winners,
     make_btn,
+    render_bot_settings_keyboard,
     render_owner_keyboard,
     render_owner_text,
     render_poll_keyboard,
@@ -30,15 +31,73 @@ BOT_USERNAME = ""
 _refresh_tasks: dict[str, asyncio.Task] = {}
 
 
-def is_admin(user_id: int) -> bool:
-    return user_id in ADMIN_IDS
+def is_owner(user_id: int) -> bool:
+    return user_id == OWNER_ID
+
+
+async def is_admin(user_id: int) -> bool:
+    return user_id in await db.get_admin_ids(OWNER_ID)
 
 
 async def send_panel(chat_id: int, edit_msg_id: int | None = None) -> None:
     poll = await db.get_active_poll()
     chats = await db.list_chats()
-    text = render_owner_text(poll, len(chats))
+    gcfg = await db.get_global()
+    text = render_owner_text(poll, len(chats), gcfg)
     kb = render_owner_keyboard()
+    if edit_msg_id:
+        res = await tg.edit_message_text(chat_id, edit_msg_id, text, kb)
+        if res.get("ok"):
+            return
+    await tg.send_message(chat_id, text, kb)
+
+
+async def show_bot_settings(chat_id: int, edit_msg_id: int | None = None) -> None:
+    gcfg = await db.get_global()
+    fj = gcfg.get("force_join_chat") or "Not Set"
+    fj_id = gcfg.get("force_join_chat_id") or "-"
+    emoji_id = gcfg.get("vote_emoji_id") or "None"
+    text = (
+        "<b>🛠 Bot Settings (Global)</b>\n"
+        "──────────────────\n"
+        f"Force Channel: <code>{html.escape(str(fj))}</code>\n"
+        f"Force Channel ID: <code>{html.escape(str(fj_id))}</code>\n"
+        f"Vote Emoji ID: <code>{html.escape(str(emoji_id))}</code>\n\n"
+        "Yahan set kiya hua Force Channel & Emoji sabhi polls par apply hoga."
+    )
+    kb = render_bot_settings_keyboard()
+    if edit_msg_id:
+        res = await tg.edit_message_text(chat_id, edit_msg_id, text, kb)
+        if res.get("ok"):
+            return
+    await tg.send_message(chat_id, text, kb)
+
+
+async def show_admins(chat_id: int, viewer_id: int, edit_msg_id: int | None = None) -> None:
+    gcfg = await db.get_global()
+    extra = [int(x) for x in gcfg.get("admin_ids", []) if int(x) != OWNER_ID]
+    rows: list[list[dict[str, Any]]] = []
+    if is_owner(viewer_id):
+        rows.append([make_btn("➕ Add Admin", "adm:add", style="success")])
+        for aid in extra:
+            rows.append([make_btn(f"👮 {aid}", "m:admins"), make_btn("🗑", f"adm:del:{aid}", style="danger")])
+    rows.append([make_btn("⬅️ Back to Panel", "m:home", style="primary")])
+    lines = [
+        "<b>👮 Admin Control</b>",
+        "──────────────────",
+        f"Main Owner: <code>{OWNER_ID}</code>",
+        "",
+    ]
+    if extra:
+        lines.append("Added Admins:")
+        for aid in extra:
+            lines.append(f"• <code>{aid}</code>")
+    else:
+        lines.append("Abhi koi extra admin add nahi hai.")
+    if not is_owner(viewer_id):
+        lines.append("\n<i>Admin add/remove sirf Main Owner kar sakta hai.</i>")
+    text = "\n".join(lines)
+    kb = {"inline_keyboard": rows}
     if edit_msg_id:
         res = await tg.edit_message_text(chat_id, edit_msg_id, text, kb)
         if res.get("ok"):
@@ -51,7 +110,13 @@ async def show_settings(chat_id: int, edit_msg_id: int | None = None) -> None:
     if not poll:
         await send_panel(chat_id, edit_msg_id)
         return
-    fj_target = poll.get("force_join_chat") or "Same Published Chat"
+    gcfg = await db.get_global()
+    if poll.get("force_join_chat"):
+        fj_target = f"Override: {poll['force_join_chat']}"
+    elif gcfg.get("force_join_chat"):
+        fj_target = f"Global: {gcfg['force_join_chat']}"
+    else:
+        fj_target = "Same Published Chat"
     photo_stat = "Set" if poll.get("photo_file_id") else "None"
     text = (
         f"<b>⚙️ Poll Settings — {html.escape(poll['title'])}</b>\n"
@@ -72,8 +137,9 @@ async def refresh_poll_posts(poll_id: str) -> int:
     poll = await db.get_poll(poll_id)
     if not poll:
         return 0
+    gcfg = await db.get_global()
     text = render_poll_text(poll)
-    kb = render_poll_keyboard(poll)
+    kb = render_poll_keyboard(poll, vote_emoji_id=str(gcfg.get("vote_emoji_id") or ""))
     updated = 0
     for pub in poll.get("published", []):
         cid = pub["chat_id"]
@@ -133,6 +199,32 @@ def _extract_chat_ref(msg: dict[str, Any]) -> int | str | None:
     return None
 
 
+def _extract_user_id(msg: dict[str, Any]) -> int | None:
+    origin = msg.get("forward_origin")
+    if isinstance(origin, dict) and origin.get("type") == "user":
+        su = origin.get("sender_user")
+        if isinstance(su, dict) and "id" in su:
+            return int(su["id"])
+    fuser = msg.get("forward_from")
+    if isinstance(fuser, dict) and "id" in fuser:
+        return int(fuser["id"])
+    text = (msg.get("text") or "").strip()
+    if text.isdigit():
+        return int(text)
+    return None
+
+
+def _extract_emoji_id(msg: dict[str, Any]) -> str | None:
+    for key in ("entities", "caption_entities"):
+        for ent in msg.get(key) or []:
+            if ent.get("type") == "custom_emoji" and ent.get("custom_emoji_id"):
+                return str(ent["custom_emoji_id"])
+    text = (msg.get("text") or "").strip()
+    if text.isdigit() and len(text) >= 10:
+        return text
+    return None
+
+
 def _build_post_link(chat: dict[str, Any] | None, chat_id: int, message_id: int) -> str | None:
     username = chat.get("username") if chat else None
     if username:
@@ -153,7 +245,7 @@ async def handle_message(msg: dict[str, Any]) -> None:
     text = (msg.get("text") or "").strip()
 
     if text.startswith("/start") or text.startswith("/panel"):
-        if is_admin(user_id):
+        if await is_admin(user_id):
             await db.clear_state(user_id)
             await send_panel(chat_id)
         else:
@@ -164,7 +256,7 @@ async def handle_message(msg: dict[str, Any]) -> None:
             )
         return
 
-    if not is_admin(user_id):
+    if not await is_admin(user_id):
         return
 
     if text.startswith("/cancel"):
@@ -185,11 +277,7 @@ async def handle_message(msg: dict[str, Any]) -> None:
         if not text:
             await tg.send_message(chat_id, "Poll ka title text mein bhejo (ya /cancel).")
             return
-        new_p = await db.create_poll(text, default_force_join=DEFAULT_FORCE_JOIN)
-        if DEFAULT_FORCE_JOIN:
-            finfo = await tg.get_chat(DEFAULT_FORCE_JOIN)
-            if finfo:
-                await db.update_poll(new_p["_id"], {"force_join_chat_id": int(finfo["id"])})
+        new_p = await db.create_poll(text)
         await db.clear_state(user_id)
         await tg.send_message(
             chat_id,
@@ -235,6 +323,86 @@ async def handle_message(msg: dict[str, Any]) -> None:
         await db.clear_state(user_id)
         await tg.send_message(chat_id, f"✅ Saved: <b>{html.escape(title)}</b> (<code>{cid}</code>)")
         await send_panel(chat_id)
+        return
+
+    if action == "edit_global_fj":
+        if text.lower() == "clear":
+            await db.set_global({"force_join_chat": "", "force_join_chat_id": None})
+            await db.clear_state(user_id)
+            await tg.send_message(chat_id, "✅ Global Force Channel hata diya (ab published chat check hoga).")
+            await show_bot_settings(chat_id)
+            return
+        ref = _extract_chat_ref(msg)
+        if ref is None:
+            await tg.send_message(
+                chat_id,
+                "Force Channel ka <code>@username</code>, <code>-100...</code> ID bhejo, post forward karo, ya <code>clear</code> likho.",
+            )
+            return
+        info = await tg.get_chat(ref)
+        if not info:
+            await tg.send_message(
+                chat_id,
+                "❌ Channel/Group nahi mila. Pehle bot ko us chat mein Admin/Member banao, phir try karo.",
+            )
+            return
+        label = f"@{info['username']}" if info.get("username") else str(info["id"])
+        await db.set_global({"force_join_chat": label, "force_join_chat_id": int(info["id"])})
+        await db.clear_state(user_id)
+        await tg.send_message(
+            chat_id,
+            f"✅ Global Force Channel save ho gaya: <b>{html.escape(info.get('title', label))}</b> (<code>{info['id']}</code>)",
+        )
+        await show_bot_settings(chat_id)
+        return
+
+    if action == "edit_vote_emoji":
+        if text.lower() == "clear":
+            await db.set_global({"vote_emoji_id": ""})
+            await db.clear_state(user_id)
+            await tg.send_message(chat_id, "✅ Vote Emoji ID hata diya gaya.")
+            for p in await db.list_polls():
+                if p.get("status") == "live":
+                    schedule_refresh(p["_id"])
+            await show_bot_settings(chat_id)
+            return
+        eid = _extract_emoji_id(msg)
+        if not eid:
+            await tg.send_message(
+                chat_id,
+                "Valid Custom Emoji ID (numbers) bhejo, ya seedha ek Telegram custom emoji bhejo.\n(Hatane ke liye <code>clear</code>)",
+            )
+            return
+        await db.set_global({"vote_emoji_id": eid})
+        await db.clear_state(user_id)
+        await tg.send_message(chat_id, f"✅ Vote Emoji ID save ho gaya: <code>{eid}</code>\nLive posts refresh ho rahe hain.")
+        for p in await db.list_polls():
+            if p.get("status") == "live":
+                schedule_refresh(p["_id"])
+        await show_bot_settings(chat_id)
+        return
+
+    if action == "add_admin":
+        if not is_owner(user_id):
+            await db.clear_state(user_id)
+            await tg.send_message(chat_id, "Sirf Main Owner admin add kar sakta hai.")
+            return
+        new_uid = _extract_user_id(msg)
+        if not new_uid or new_uid <= 0:
+            await tg.send_message(
+                chat_id,
+                "Admin ka numeric Telegram User ID bhejo (ya us user ka message yahan forward karo).\n(Cancel: /cancel)",
+            )
+            return
+        if new_uid == OWNER_ID:
+            await db.clear_state(user_id)
+            await tg.send_message(chat_id, "Ye pehle se Main Owner ID hai.")
+            await show_admins(chat_id, user_id)
+            return
+        await db.add_admin(new_uid)
+        await db.clear_state(user_id)
+        await tg.send_message(chat_id, f"✅ Admin add ho gaya: <code>{new_uid}</code>\nAb ye user /start bhejkar panel control kar sakta hai.")
+        await show_admins(chat_id, user_id)
         return
 
     if not poll:
@@ -323,7 +491,7 @@ async def handle_message(msg: dict[str, Any]) -> None:
         if text.lower() == "clear":
             await db.update_poll(poll["_id"], {"force_join_chat": "", "force_join_chat_id": None})
             await db.clear_state(user_id)
-            await tg.send_message(chat_id, "✅ Custom force-join hata diya (ab published chat check hoga).")
+            await tg.send_message(chat_id, "✅ Poll force-join override hata diya (ab Global Force Channel use hoga).")
             await show_settings(chat_id)
             return
         ref = _extract_chat_ref(msg)
@@ -342,7 +510,7 @@ async def handle_message(msg: dict[str, Any]) -> None:
             },
         )
         await db.clear_state(user_id)
-        await tg.send_message(chat_id, f"✅ Force-join chat set: <b>{html.escape(info.get('title', str(ref)))}</b>")
+        await tg.send_message(chat_id, f"✅ Is poll ke liye force-join set: <b>{html.escape(info.get('title', str(ref)))}</b>")
         await show_settings(chat_id)
 
 
@@ -381,10 +549,17 @@ async def handle_callback(cq: dict[str, Any]) -> None:
             return
 
         if poll.get("force_join", True):
-            target = poll.get("force_join_chat_id") or poll.get("force_join_chat") or chat_id
+            gcfg = await db.get_global()
+            target = (
+                poll.get("force_join_chat_id")
+                or poll.get("force_join_chat")
+                or gcfg.get("force_join_chat_id")
+                or gcfg.get("force_join_chat")
+                or chat_id
+            )
             member_ok = await tg.is_member(target, user_id)
             if member_ok is False:
-                fj_label = poll.get("force_join_chat") or "is channel/group"
+                fj_label = poll.get("force_join_chat") or gcfg.get("force_join_chat") or "is channel/group"
                 await tg.answer_callback(
                     cq_id,
                     f"Pehle {fj_label} join karo, phir vote do!",
@@ -405,7 +580,7 @@ async def handle_callback(cq: dict[str, Any]) -> None:
             await tg.answer_callback(cq_id, "Aap is poll mein pehle hi vote de chuke ho!", show_alert=True)
         return
 
-    if not is_admin(user_id):
+    if not await is_admin(user_id):
         await tg.answer_callback(cq_id, "Sirf owner/admin use kar sakta hai.", show_alert=True)
         return
 
@@ -485,6 +660,70 @@ async def handle_callback(cq: dict[str, Any]) -> None:
         await tg.edit_message_text(chat_id, msg_id, "<b>📢 Saved Channels / Groups</b>", {"inline_keyboard": rows})
         return
 
+    if data == "m:botset":
+        await tg.answer_callback(cq_id)
+        await show_bot_settings(chat_id, msg_id)
+        return
+
+    if data == "bs:fj":
+        await db.set_state(user_id, "edit_global_fj")
+        await tg.answer_callback(cq_id)
+        await tg.send_message(
+            chat_id,
+            "<b>Force Channel ID Set Karo</b>\n"
+            "1. Bot ko us channel/group mein Admin/Member banao.\n"
+            "2. Uska <code>@username</code>, <code>-100...</code> ID bhejo, ya wahan se post forward karo.\n"
+            "(Hatane ke liye <code>clear</code>, cancel ke liye /cancel)",
+        )
+        return
+
+    if data == "bs:emoji":
+        await db.set_state(user_id, "edit_vote_emoji")
+        await tg.answer_callback(cq_id)
+        await tg.send_message(
+            chat_id,
+            "<b>Custom Vote Emoji ID Set Karo</b>\n"
+            "Numeric custom emoji ID bhejo (jaise <code>5368324170671202286</code>), ya seedha woh custom emoji bhejo.\n"
+            "(Hatane ke liye <code>clear</code>, cancel ke liye /cancel)",
+        )
+        return
+
+    if data == "m:admins":
+        await tg.answer_callback(cq_id)
+        await show_admins(chat_id, user_id, msg_id)
+        return
+
+    if data == "adm:add":
+        if not is_owner(user_id):
+            await tg.answer_callback(cq_id, "Sirf Main Owner admin add kar sakta hai.", show_alert=True)
+            return
+        await db.set_state(user_id, "add_admin")
+        await tg.answer_callback(cq_id)
+        await tg.send_message(
+            chat_id,
+            "<b>Naya Admin Add Karo</b>\n"
+            "Us user ka numeric Telegram User ID bhejo, ya uska koi message yahan forward karo.\n"
+            "(Cancel: /cancel)",
+        )
+        return
+
+    if data.startswith("adm:del:"):
+        if not is_owner(user_id):
+            await tg.answer_callback(cq_id, "Sirf Main Owner admin hata sakta hai.", show_alert=True)
+            return
+        parts = data.split(":")
+        if len(parts) != 3 or not parts[2].isdigit():
+            await tg.answer_callback(cq_id, "Invalid admin ID.", show_alert=True)
+            return
+        rm_uid = int(parts[2])
+        if rm_uid == OWNER_ID:
+            await tg.answer_callback(cq_id, "Main Owner ko nahi hata sakte.", show_alert=True)
+            return
+        await db.remove_admin(rm_uid)
+        await tg.answer_callback(cq_id, f"Admin {rm_uid} hata diya.")
+        await show_admins(chat_id, user_id, msg_id)
+        return
+
     poll = await db.get_active_poll()
     if not poll:
         await tg.answer_callback(cq_id, "Pehle ek poll banao!", show_alert=True)
@@ -507,10 +746,11 @@ async def handle_callback(cq: dict[str, Any]) -> None:
         if not poll.get("candidates"):
             await tg.send_message(chat_id, "Pehle <b>Add Naam/Number</b> se kam se kam 1 naam add karo.")
             return
+        gcfg = await db.get_global()
         preview_poll = dict(poll)
         preview_poll["status"] = "draft"
         text = render_poll_text(preview_poll)
-        kb = render_poll_keyboard(preview_poll)
+        kb = render_poll_keyboard(preview_poll, vote_emoji_id=str(gcfg.get("vote_emoji_id") or ""))
         if poll.get("photo_file_id"):
             await tg.send_photo(chat_id, poll["photo_file_id"], text, kb)
         else:
@@ -534,10 +774,11 @@ async def handle_callback(cq: dict[str, Any]) -> None:
     if data.startswith("send:"):
         target_cid = int(data.split(":")[1])
         await tg.answer_callback(cq_id, "Post bhej raha hoon...")
+        gcfg = await db.get_global()
         live_poll = dict(poll)
         live_poll["status"] = "live"
         text = render_poll_text(live_poll)
-        kb = render_poll_keyboard(live_poll)
+        kb = render_poll_keyboard(live_poll, vote_emoji_id=str(gcfg.get("vote_emoji_id") or ""))
         has_photo = bool(poll.get("photo_file_id"))
         if has_photo:
             res = await tg.send_photo(target_cid, poll["photo_file_id"], text, kb)
@@ -595,8 +836,8 @@ async def handle_callback(cq: dict[str, Any]) -> None:
         await tg.answer_callback(cq_id)
         await tg.send_message(
             chat_id,
-            "Custom Force-Join channel/group ka <code>@username</code> ya <code>-100...</code> ID bhejo "
-            "(bot ko wahan admin/member rakho).\nPublished chat hi rakhna hai to <code>clear</code> bhejo.",
+            "Sirf is poll ke liye alag Force-Join <code>@username</code> ya <code>-100...</code> ID bhejo.\n"
+            "Global Force Channel use karna ho to <code>clear</code> bhejo.",
         )
         return
 

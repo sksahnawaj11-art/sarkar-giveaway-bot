@@ -1,6 +1,6 @@
 # Sarkar Giveaway Bot
 
-Channel aur group voting / giveaway bot — **green colored inline buttons**, live vote count, force join, leave karne par auto vote remove, aur MongoDB persistence ke saath.
+Channel aur group voting / giveaway bot — **green colored inline buttons**, live vote count, leave hone par auto vote remove, aur **in-bot Force Channel ID, Custom Vote Emoji & Admin controls** ke saath.
 
 ## Deploy to Heroku
 
@@ -8,13 +8,10 @@ Channel aur group voting / giveaway bot — **green colored inline buttons**, li
 
 ## Zaroori Variables
 - `BOT_TOKEN` — @BotFather se token
-- `OWNER_ID` — Apna Telegram numeric ID
+- `OWNER_ID` — Apna Telegram numeric ID (Main Owner)
 - `MONGO_URI` — MongoDB Atlas URI
-- `ADMIN_IDS` *(optional)* — Extra admins (comma-separated)
-- `FORCE_JOIN_CHAT` *(optional)* — Default force-join `@username` ya `-100...` ID
-- `VOTE_EMOJI_ID` *(optional)* — Custom premium emoji ID
+- `MONGO_DB_NAME` *(optional)* — Default `sarkar_giveaway`
 
-## Setup
-1. Bot ko apne Channel/Group mein **Admin** banao (**Post Messages** aur **Edit Messages** permission ke saath).
-2. Bot mein `/start` bhejo — Owner Panel khul jaayega.
-3. Channel/Group add karo, Naya Poll banao, Name + Number add karo, Preview dekho aur Send kar do!
+## Bot ke andar se control
+- **Bot Settings:** Force Channel ID aur Custom Vote Emoji ID yahin save karo (MongoDB mein save rehta hai).
+- **Admins:** Main Owner bot ke andar se hi Admins add/remove kar sakta hai.

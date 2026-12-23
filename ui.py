@@ -1,6 +1,5 @@
 import html
 from typing import Any
-from config import VOTE_EMOJI_ID
 
 _SMALL_CAPS_MAP = str.maketrans(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
@@ -71,7 +70,7 @@ def render_poll_text(poll: dict[str, Any]) -> str:
     return out
 
 
-def render_poll_keyboard(poll: dict[str, Any]) -> dict[str, Any]:
+def render_poll_keyboard(poll: dict[str, Any], vote_emoji_id: str = "") -> dict[str, Any]:
     poll_id = poll["_id"]
     fancy = bool(poll.get("fancy_font", False))
     show_counts = bool(poll.get("show_counts", True))
@@ -82,7 +81,7 @@ def render_poll_keyboard(poll: dict[str, Any]) -> dict[str, Any]:
     top_votes, winners = compute_winners(cands)
     winner_slots = {w["slot"] for w in winners} if status == "ended" and top_votes > 0 else set()
 
-    emoji_id = VOTE_EMOJI_ID or None
+    emoji_id = vote_emoji_id.strip() or None
     buttons: list[dict[str, Any]] = []
 
     for c in cands:
@@ -105,7 +104,6 @@ def render_poll_keyboard(poll: dict[str, Any]) -> dict[str, Any]:
                 )
             )
         else:
-            # Har active vote button premium GREEN (success) style mein
             buttons.append(
                 make_btn(
                     label,
@@ -119,13 +117,18 @@ def render_poll_keyboard(poll: dict[str, Any]) -> dict[str, Any]:
     return {"inline_keyboard": rows}
 
 
-def render_owner_text(poll: dict[str, Any] | None, chat_count: int) -> str:
+def render_owner_text(poll: dict[str, Any] | None, chat_count: int, global_cfg: dict[str, Any]) -> str:
+    fj = html.escape(str(global_cfg.get("force_join_chat") or "Not Set"))
+    em = html.escape(str(global_cfg.get("vote_emoji_id") or "None"))
+    adm_cnt = len(global_cfg.get("admin_ids", []))
     if not poll:
         return (
             "<b>Sarkar Giveaway Panel</b>\n"
             "──────────────────\n"
             "Abhi koi poll active nahi hai.\n\n"
-            f"Saved Channels/Groups: <b>{chat_count}</b>\n\n"
+            f"Saved Chats: <b>{chat_count}</b>  •  Admins: <b>{adm_cnt}</b>\n"
+            f"Force Channel: <code>{fj}</code>\n"
+            f"Vote Emoji ID: <code>{em}</code>\n\n"
             "Shuru karne ke liye <b>Naya Poll</b> dabao."
         )
     cands = poll.get("candidates", [])
@@ -137,7 +140,9 @@ def render_owner_text(poll: dict[str, Any] | None, chat_count: int) -> str:
         f"Active Poll: <b>{html.escape(poll['title'])}</b>\n"
         f"Status: <b>{poll['status'].upper()}</b>  •  ID: <code>{poll['_id']}</code>\n"
         f"Participants: <b>{len(cands)}</b>  •  Total Votes: <b>{total}</b>\n"
-        f"Saved Chats: <b>{chat_count}</b>  •  Posted In: <b>{pub_count}</b>"
+        f"Saved Chats: <b>{chat_count}</b>  •  Posted In: <b>{pub_count}</b>\n"
+        f"Force Channel: <code>{fj}</code>  •  Admins: <b>{adm_cnt}</b>\n"
+        f"Vote Emoji ID: <code>{em}</code>"
     )
 
 
@@ -161,9 +166,26 @@ def render_owner_keyboard() -> dict[str, Any]:
                 make_btn("📊 Leaderboard", "m:lb", style="primary"),
             ],
             [
+                make_btn("🛠 Bot Settings", "m:botset", style="primary"),
+                make_btn("👮 Admins", "m:admins", style="primary"),
+            ],
+            [
                 make_btn("🔄 Refresh Live Post", "m:ref", style="primary"),
                 make_btn("🏁 End Voting", "m:end", style="danger"),
             ],
+        ]
+    }
+
+
+def render_bot_settings_keyboard() -> dict[str, Any]:
+    return {
+        "inline_keyboard": [
+            [
+                make_btn("📌 Force Channel ID", "bs:fj", style="primary"),
+                make_btn("😀 Vote Emoji ID", "bs:emoji", style="primary"),
+            ],
+            [make_btn("🔄 Refresh All Live Posts", "m:ref", style="success")],
+            [make_btn("⬅️ Back to Panel", "m:home", style="primary")],
         ]
     }
 
@@ -195,7 +217,7 @@ def render_settings_keyboard(poll: dict[str, Any]) -> dict[str, Any]:
                 make_btn("🖼 Banner", "st:photo"),
             ],
             [
-                make_btn("📌 Force-Join Chat", "st:fjchat"),
+                make_btn("📌 Poll Force Override", "st:fjchat"),
                 make_btn("👥 Manage List", "st:manage"),
             ],
             [

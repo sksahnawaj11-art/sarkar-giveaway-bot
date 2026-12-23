@@ -21,17 +21,24 @@ class Database:
         await self.votes.create_index([("poll_id", 1), ("slot", 1)])
         await self.state.create_index("user_id", unique=True)
 
-    # ---------- Global Active Poll ----------
-    async def get_active_poll_id(self) -> str | None:
+    # ---------- Global Settings (Active Poll, Force Join, Emoji, Admins) ----------
+    async def get_global(self) -> dict[str, Any]:
         doc = await self.settings.find_one({"_id": "global"})
-        return doc.get("active_poll_id") if doc else None
+        return doc or {}
 
-    async def set_active_poll_id(self, poll_id: str | None) -> None:
+    async def set_global(self, fields: dict[str, Any]) -> None:
         await self.settings.update_one(
             {"_id": "global"},
-            {"$set": {"active_poll_id": poll_id}},
+            {"$set": fields},
             upsert=True,
         )
+
+    async def get_active_poll_id(self) -> str | None:
+        doc = await self.get_global()
+        return doc.get("active_poll_id")
+
+    async def set_active_poll_id(self, poll_id: str | None) -> None:
+        await self.set_global({"active_poll_id": poll_id})
 
     async def get_active_poll(self) -> dict[str, Any] | None:
         pid = await self.get_active_poll_id()
@@ -39,7 +46,27 @@ class Database:
             return None
         return await self.polls.find_one({"_id": pid})
 
-    # ---------- Owner Input State ----------
+    async def get_admin_ids(self, owner_id: int) -> set[int]:
+        doc = await self.get_global()
+        ids = {int(x) for x in doc.get("admin_ids", []) if str(x).isdigit()}
+        if owner_id:
+            ids.add(int(owner_id))
+        return ids
+
+    async def add_admin(self, user_id: int) -> None:
+        await self.settings.update_one(
+            {"_id": "global"},
+            {"$addToSet": {"admin_ids": int(user_id)}},
+            upsert=True,
+        )
+
+    async def remove_admin(self, user_id: int) -> None:
+        await self.settings.update_one(
+            {"_id": "global"},
+            {"$pull": {"admin_ids": int(user_id)}},
+        )
+
+    # ---------- User Input State ----------
     async def set_state(self, user_id: int, action: str, data: dict | None = None) -> None:
         await self.state.update_one(
             {"user_id": user_id},
@@ -78,7 +105,7 @@ class Database:
         await self.chats.delete_one({"chat_id": chat_id})
 
     # ---------- Polls ----------
-    async def create_poll(self, title: str, default_force_join: str = "") -> dict[str, Any]:
+    async def create_poll(self, title: str) -> dict[str, Any]:
         poll_id = secrets.token_hex(3)
         doc = {
             "_id": poll_id,
@@ -88,7 +115,7 @@ class Database:
             "candidates": [],
             "layout": 1,
             "force_join": True,
-            "force_join_chat": default_force_join,
+            "force_join_chat": "",
             "force_join_chat_id": None,
             "allow_change": False,
             "auto_remove_leave": True,
@@ -204,15 +231,15 @@ class Database:
         await self.sync_counts(poll_id)
 
     async def remove_user_votes_for_chat(self, chat_id: int, user_id: int) -> list[str]:
+        g = await self.get_global()
+        or_clauses: list[dict[str, Any]] = [
+            {"published.chat_id": chat_id},
+            {"force_join_chat_id": chat_id},
+        ]
+        if g.get("force_join_chat_id") == chat_id:
+            or_clauses.append({"force_join": True, "force_join_chat_id": None})
         polls = await self.polls.find(
-            {
-                "status": "live",
-                "auto_remove_leave": True,
-                "$or": [
-                    {"published.chat_id": chat_id},
-                    {"force_join_chat_id": chat_id},
-                ],
-            }
+            {"status": "live", "auto_remove_leave": True, "$or": or_clauses}
         ).to_list(length=50)
         affected: list[str] = []
         for poll in polls:
