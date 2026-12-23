@@ -1,6 +1,14 @@
 import html
 from typing import Any
 
+TAGLINES = [
+    "Giveaway Voting • Tap to vote!",
+    "Vote for your favourite below!",
+    "Official Giveaway Poll • Vote now!",
+    "Support your favourite • Cast your vote!",
+    "Drop your vote below!",
+]
+
 
 def make_btn(
     text: str,
@@ -21,8 +29,33 @@ def make_btn(
     return btn
 
 
+def compute_winners(candidates: list[dict[str, Any]]) -> tuple[int, list[dict[str, Any]]]:
+    if not candidates:
+        return 0, []
+    top = max(int(c.get("votes", 0)) for c in candidates)
+    if top <= 0:
+        return 0, []
+    return top, [c for c in candidates if int(c.get("votes", 0)) == top]
+
+
+def get_poll_tagline(poll: dict[str, Any]) -> str:
+    saved = (poll.get("tagline") or "").strip()
+    if saved:
+        return saved
+    seed = sum(ord(ch) for ch in str(poll.get("_id", "")))
+    return TAGLINES[seed % len(TAGLINES)]
+
+
 def render_poll_text(poll: dict[str, Any]) -> str:
-    return f"<b>{html.escape(poll.get('title', 'Vote'))}</b>"
+    title = html.escape(poll.get("title", "Vote"))
+    if poll.get("status") == "ended":
+        top, winners = compute_winners(poll.get("candidates", []))
+        if winners:
+            wnames = html.escape(" & ".join(w["name"] for w in winners))
+            return f"<b>{title}</b>\n<i>Voting Stopped • 🏆 {wnames} ({top})</i>"
+        return f"<b>{title}</b>\n<i>Voting Stopped</i>"
+    tagline = html.escape(get_poll_tagline(poll))
+    return f"<b>{title}</b>\n<i>{tagline}</i>"
 
 
 def render_poll_keyboard(
@@ -31,51 +64,80 @@ def render_poll_keyboard(
     vote_emoji_text: str = "",
 ) -> dict[str, Any]:
     poll_id = poll["_id"]
+    status = poll.get("status", "draft")
     cands = sorted(poll.get("candidates", []), key=lambda x: x["slot"])
     eid = vote_emoji_id.strip() or None
     etext = vote_emoji_text.strip()
+
+    top, winners = compute_winners(cands)
+    win_slots = {w["slot"] for w in winners} if status == "ended" and top > 0 else set()
 
     rows: list[list[dict[str, Any]]] = []
     for c in cands:
         slot = int(c["slot"])
         votes = int(c.get("votes", 0))
-        label = f"{c['name']} • {votes}"
-        if not eid and etext:
-            label = f"{etext} {label}"
-        rows.append(
-            [
-                make_btn(
-                    label,
-                    callback_data=f"v:{poll_id}:{slot}",
-                    style="success",
-                    emoji_id=eid,
-                )
-            ]
-        )
+        if status == "ended":
+            is_win = slot in win_slots
+            label = f"🏆 {c['name']} • {votes}" if is_win else f"{c['name']} • {votes}"
+            rows.append(
+                [make_btn(label, callback_data=f"ended:{poll_id}", style="success" if is_win else None)]
+            )
+        else:
+            label = f"{c['name']} • {votes}"
+            if not eid and etext:
+                label = f"{etext} {label}"
+            rows.append(
+                [make_btn(label, callback_data=f"v:{poll_id}:{slot}", style="success", emoji_id=eid)]
+            )
     return {"inline_keyboard": rows}
 
 
-def render_owner_text(poll: dict[str, Any] | None) -> str:
+def render_live_text(live_polls: list[dict[str, Any]]) -> str:
+    if not live_polls:
+        return "<b>📊 Live Votes</b>\n━━━━━━━━━━━━━━━━━━━━━━\nAbhi koi live voting nahi chal rahi hai."
+    lines = ["<b>📊 Live Running Votes</b>", "━━━━━━━━━━━━━━━━━━━━━━"]
+    for p in live_polls[:12]:
+        cands = sorted(p.get("candidates", []), key=lambda x: (-int(x.get("votes", 0)), int(x["slot"])))
+        total = sum(int(c.get("votes", 0)) for c in cands)
+        lines.append(f"\n🟢 <b>{html.escape(p['title'])}</b> — <b>{total}</b> votes")
+        for c in cands[:8]:
+            lines.append(f"  • {html.escape(c['name'])}: <b>{int(c.get('votes', 0))}</b>")
+    if len(live_polls) > 12:
+        lines.append(f"\n<i>+{len(live_polls) - 12} aur live polls</i>")
+    out = "\n".join(lines)
+    return out[:3900] + "..." if len(out) > 3900 else out
+
+
+def render_owner_text(poll: dict[str, Any] | None, live_polls: list[dict[str, Any]]) -> str:
     header = (
         "✨ <b>ᴡᴇʟᴄᴏᴍᴇ ᴛᴏ ɢɪᴠᴇᴀᴡᴀʏ ᴘᴏꜱᴛ ʙᴏᴛ</b> ✨\n"
         "━━━━━━━━━━━━━━━━━━━━━━"
     )
-    if not poll:
-        return (
-            f"{header}\n"
-            "<blockquote>📌 <b>ꜱᴛᴀᴛᴜꜱ :</b> ᴋᴏɪ ᴀᴄᴛɪᴠᴇ ᴘᴏʟʟ ɴᴀʜɪ ʜᴀɪ\n"
-            "👇 <b>ɴᴇᴇᴄʜᴇ ꜱᴇ ɴᴀʏᴀ ᴘᴏʟʟ ʙᴀɴᴀᴏ</b></blockquote>\n"
-            "<i>ᴍᴀɴᴀɢᴇ ɢɪᴠᴇᴀᴡᴀʏ &amp; ᴠᴏᴛᴇ ᴘᴏꜱᴛꜱ ᴇᴀꜱɪʟʏ</i>"
+    parts = [header]
+    if live_polls:
+        lines = ["🟢 <b>ʟɪᴠᴇ ᴠᴏᴛᴇꜱ :</b>"]
+        for p in live_polls[:4]:
+            cands = sorted(p.get("candidates", []), key=lambda x: (-int(x.get("votes", 0)), int(x["slot"])))
+            total = sum(int(c.get("votes", 0)) for c in cands)
+            summary = " • ".join(f"{html.escape(c['name'])}: {int(c.get('votes', 0))}" for c in cands[:3])
+            lines.append(f"• <b>{html.escape(p['title'])}</b> — <b>{total}</b>")
+            if summary:
+                lines.append(f"  └ {summary}")
+        if len(live_polls) > 4:
+            lines.append(f"<i>+{len(live_polls) - 4} aur live...</i>")
+        parts.append("<blockquote>" + "\n".join(lines) + "</blockquote>")
+    elif not poll:
+        parts.append("<blockquote>📌 <b>ꜱᴛᴀᴛᴜꜱ :</b> ᴋᴏɪ ᴀᴄᴛɪᴠᴇ ᴘᴏʟʟ ɴᴀʜɪ ʜᴀɪ</blockquote>")
+
+    if poll:
+        cands = poll.get("candidates", [])
+        total = sum(int(c.get("votes", 0)) for c in cands)
+        parts.append(
+            f"📌 <b>ᴀᴄᴛɪᴠᴇ :</b> {html.escape(poll['title'])}  •  "
+            f"👥 <b>ɴᴀᴀᴍ :</b> {len(cands)}  •  🗳 <b>ᴠᴏᴛᴇꜱ :</b> {total}"
         )
-    cands = poll.get("candidates", [])
-    total = sum(int(c.get("votes", 0)) for c in cands)
-    title = html.escape(poll.get("title", "Vote"))
-    return (
-        f"{header}\n"
-        f"<blockquote>📌 <b>ᴀᴄᴛɪᴠᴇ :</b> {title}\n"
-        f"👥 <b>ɴᴀᴀᴍ :</b> {len(cands)}   •   🗳 <b>ᴠᴏᴛᴇꜱ :</b> {total}</blockquote>\n"
-        "<i>ᴍᴀɴᴀɢᴇ ɢɪᴠᴇᴀᴡᴀʏ &amp; ᴠᴏᴛᴇ ᴘᴏꜱᴛꜱ ᴇᴀꜱɪʟʏ</i>"
-    )
+    parts.append("<i>🔒 ꜰᴏʀᴄᴇ ᴊᴏɪɴ &amp; ʟᴇᴀᴠᴇ ᴄᴜᴛ : ᴏɴ</i>")
+    return "\n".join(parts)
 
 
 def render_owner_keyboard() -> dict[str, Any]:
@@ -84,13 +146,16 @@ def render_owner_keyboard() -> dict[str, Any]:
             [make_btn("➕  Add New Poll", "m:new", style="success")],
             [make_btn("👤  Add / Edit Naam", "m:addc", style="success")],
             [make_btn("🚀  Send Post to Channel", "m:send", style="success")],
-            [make_btn("🗑  Delete Post", "m:delpost", style="danger")],
+            [
+                make_btn("⏹  Stop Vote", "m:stop", style="danger"),
+                make_btn("🗑  Delete Post", "m:delpost", style="danger"),
+            ],
             [
                 make_btn("📢  Add Chat ID", "m:chats", style="primary"),
                 make_btn("😀  Button Emoji", "m:emoji", style="primary"),
             ],
             [
-                make_btn("🔒  Force Join", "m:fj", style="primary"),
+                make_btn("📊  Live Votes", "m:live", style="primary"),
                 make_btn("👮  Admins", "m:admins", style="primary"),
             ],
         ]

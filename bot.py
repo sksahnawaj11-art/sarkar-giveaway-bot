@@ -9,7 +9,10 @@ from config import BOT_TOKEN, MONGO_DB_NAME, MONGO_URI, OWNER_ID
 from db import Database
 from tg import TelegramAPI
 from ui import (
+    TAGLINES,
+    compute_winners,
     make_btn,
+    render_live_text,
     render_owner_keyboard,
     render_owner_text,
     render_poll_keyboard,
@@ -29,6 +32,7 @@ tg = TelegramAPI(BOT_TOKEN)
 BOT_ID = 0
 BOT_USERNAME = ""
 _refresh_tasks: dict[str, asyncio.Task] = {}
+_panel_views: dict[int, tuple[str, int]] = {}
 
 
 def is_owner(user_id: int) -> bool:
@@ -39,18 +43,49 @@ async def is_admin(user_id: int) -> bool:
     return user_id in await db.get_admin_ids(OWNER_ID)
 
 
+async def get_live_polls() -> list[dict[str, Any]]:
+    polls = await db.list_polls()
+    return [p for p in polls if p.get("status") == "live"]
+
+
 async def send_panel(chat_id: int, edit_msg_id: int | None = None) -> None:
     poll = await db.get_active_poll()
-    text = render_owner_text(poll)
+    live_polls = await get_live_polls()
+    text = render_owner_text(poll, live_polls)
     kb = render_owner_keyboard()
     if edit_msg_id:
         res = await tg.edit_message_text(chat_id, edit_msg_id, text, kb)
         if res.get("ok"):
+            _panel_views[chat_id] = ("home", edit_msg_id)
             return
-    await tg.send_message(chat_id, text, kb)
+    sent = await tg.send_message(chat_id, text, kb)
+    mid = (sent.get("result") or {}).get("message_id")
+    if mid:
+        _panel_views[chat_id] = ("home", int(mid))
+
+
+async def show_live(chat_id: int, edit_msg_id: int | None = None) -> None:
+    live_polls = await get_live_polls()
+    text = render_live_text(live_polls)
+    kb = {
+        "inline_keyboard": [
+            [make_btn("🔄 Refresh", "m:live", style="primary"), make_btn("⏹ Stop Vote", "m:stop", style="danger")],
+            [make_btn("⬅️ Back", "m:home", style="primary")],
+        ]
+    }
+    if edit_msg_id:
+        res = await tg.edit_message_text(chat_id, edit_msg_id, text, kb)
+        if res.get("ok"):
+            _panel_views[chat_id] = ("live", edit_msg_id)
+            return
+    sent = await tg.send_message(chat_id, text, kb)
+    mid = (sent.get("result") or {}).get("message_id")
+    if mid:
+        _panel_views[chat_id] = ("live", int(mid))
 
 
 async def show_emoji(chat_id: int, edit_msg_id: int | None = None) -> None:
+    _panel_views.pop(chat_id, None)
     gcfg = await db.get_global()
     etext = gcfg.get("vote_emoji_text") or ""
     eid = gcfg.get("vote_emoji_id") or ""
@@ -62,31 +97,7 @@ async def show_emoji(chat_id: int, edit_msg_id: int | None = None) -> None:
     )
     kb = {
         "inline_keyboard": [
-            [
-                make_btn("🎲 Random", "em:rand", style="success"),
-                make_btn("❌ Hatao", "em:clear", style="danger"),
-            ],
-            [make_btn("⬅️ Back", "m:home", style="primary")],
-        ]
-    }
-    if edit_msg_id:
-        res = await tg.edit_message_text(chat_id, edit_msg_id, text, kb)
-        if res.get("ok"):
-            return
-    await tg.send_message(chat_id, text, kb)
-
-
-async def show_fj(chat_id: int, edit_msg_id: int | None = None) -> None:
-    gcfg = await db.get_global()
-    cur = gcfg.get("force_join_chat") or "OFF"
-    text = (
-        f"<b>🔒 Force Join</b>\n"
-        f"Current: <code>{html.escape(str(cur))}</code>\n\n"
-        "Channel ka <code>@username</code> ya <code>-100...</code> ID bhejo (ya post forward karo)."
-    )
-    kb = {
-        "inline_keyboard": [
-            [make_btn("❌ OFF / Hatao", "fj:clear", style="danger")],
+            [make_btn("🎲 Random", "em:rand", style="success"), make_btn("❌ Hatao", "em:clear", style="danger")],
             [make_btn("⬅️ Back", "m:home", style="primary")],
         ]
     }
@@ -98,6 +109,7 @@ async def show_fj(chat_id: int, edit_msg_id: int | None = None) -> None:
 
 
 async def show_admins(chat_id: int, viewer_id: int, edit_msg_id: int | None = None) -> None:
+    _panel_views.pop(chat_id, None)
     gcfg = await db.get_global()
     extra = [int(x) for x in gcfg.get("admin_ids", []) if int(x) != OWNER_ID]
     rows: list[list[dict[str, Any]]] = []
@@ -118,6 +130,7 @@ async def show_admins(chat_id: int, viewer_id: int, edit_msg_id: int | None = No
 
 
 async def show_candidates(chat_id: int, poll: dict[str, Any], edit_msg_id: int | None = None) -> None:
+    _panel_views.pop(chat_id, None)
     cands = sorted(poll.get("candidates", []), key=lambda x: x["slot"])
     rows = [[make_btn(f"{c['name']} • {c.get('votes', 0)}", "m:addc"), make_btn("🗑", f"rm:{c['slot']}", style="danger")] for c in cands]
     rows.append([make_btn("⬅️ Back", "m:home", style="primary")])
@@ -167,10 +180,33 @@ async def refresh_poll_posts(poll_id: str) -> int:
     return updated
 
 
+async def refresh_owner_views() -> None:
+    if not _panel_views:
+        return
+    poll = await db.get_active_poll()
+    live_polls = await get_live_polls()
+    for cid, (mode, mid) in list(_panel_views.items()):
+        if mode == "home":
+            text = render_owner_text(poll, live_polls)
+            kb = render_owner_keyboard()
+        else:
+            text = render_live_text(live_polls)
+            kb = {
+                "inline_keyboard": [
+                    [make_btn("🔄 Refresh", "m:live", style="primary"), make_btn("⏹ Stop Vote", "m:stop", style="danger")],
+                    [make_btn("⬅️ Back", "m:home", style="primary")],
+                ]
+            }
+        res = await tg.edit_message_text(cid, mid, text, kb)
+        if not res.get("ok") and res.get("error_code") == 400:
+            _panel_views.pop(cid, None)
+
+
 async def _debounced_refresh(poll_id: str) -> None:
     try:
         await asyncio.sleep(1.5)
         await refresh_poll_posts(poll_id)
+        await refresh_owner_views()
     finally:
         _refresh_tasks.pop(poll_id, None)
 
@@ -183,9 +219,20 @@ def schedule_refresh(poll_id: str) -> None:
 
 
 async def refresh_all_live_polls() -> None:
-    for p in await db.list_polls():
-        if p.get("status") == "live":
-            schedule_refresh(p["_id"])
+    for p in await get_live_polls():
+        schedule_refresh(p["_id"])
+
+
+async def stop_single_poll(poll_id: str) -> tuple[str, int] | None:
+    await db.sync_counts(poll_id)
+    fresh = await db.get_poll(poll_id)
+    if not fresh:
+        return None
+    top, winners = compute_winners(fresh.get("candidates", []))
+    wtext = "No votes" if not winners else f"{' & '.join(w['name'] for w in winners)} ({top})"
+    await db.update_poll(poll_id, {"status": "ended", "winner_text": wtext})
+    updated = await refresh_poll_posts(poll_id)
+    return wtext, updated
 
 
 def _extract_chat_ref(msg: dict[str, Any]) -> int | str | None:
@@ -287,8 +334,9 @@ async def handle_message(msg: dict[str, Any]) -> None:
             await tg.send_message(chat_id, "Poll ka title bhejo (cancel: /cancel).")
             return
         new_p = await db.create_poll(text)
+        await db.update_poll(new_p["_id"], {"tagline": random.choice(TAGLINES)})
         await db.clear_state(user_id)
-        await tg.send_message(chat_id, f"✅ Ban gaya: <b>{html.escape(new_p['title'])}</b>")
+        await tg.send_message(chat_id, f"✅ Poll bana: <b>{html.escape(new_p['title'])}</b>\nAb <b>Add / Edit Naam</b> dabao.")
         await send_panel(chat_id)
         return
 
@@ -315,28 +363,6 @@ async def handle_message(msg: dict[str, Any]) -> None:
         await db.save_chat(cid, title, info.get("username"), ctype)
         await db.clear_state(user_id)
         await tg.send_message(chat_id, f"✅ Saved: <b>{html.escape(title)}</b>")
-        await send_panel(chat_id)
-        return
-
-    if action == "edit_global_fj":
-        if text.lower() == "clear":
-            await db.set_global({"force_join_chat": "", "force_join_chat_id": None})
-            await db.clear_state(user_id)
-            await tg.send_message(chat_id, "✅ Force Join OFF kar diya.")
-            await send_panel(chat_id)
-            return
-        ref = _extract_chat_ref(msg)
-        if ref is None:
-            await tg.send_message(chat_id, "<code>@username</code>, <code>-100...</code> ID ya <code>clear</code> bhejo.")
-            return
-        info = await tg.get_chat(ref)
-        if not info:
-            await tg.send_message(chat_id, "❌ Chat nahi mila. Bot ko wahan Admin/Member rakho.")
-            return
-        label = f"@{info['username']}" if info.get("username") else str(info["id"])
-        await db.set_global({"force_join_chat": label, "force_join_chat_id": int(info["id"])})
-        await db.clear_state(user_id)
-        await tg.send_message(chat_id, f"✅ Force Join set: <b>{html.escape(info.get('title', label))}</b>")
         await send_panel(chat_id)
         return
 
@@ -427,6 +453,10 @@ async def handle_callback(cq: dict[str, Any]) -> None:
     chat_id = int(msg.get("chat", {}).get("id", 0))
     msg_id = int(msg.get("message_id", 0))
 
+    if data.startswith("ended:"):
+        await tg.answer_callback(cq_id, "Ye voting band ho chuki hai.", show_alert=True)
+        return
+
     if data.startswith("v:"):
         parts = data.split(":")
         if len(parts) != 3 or not parts[2].isdigit():
@@ -435,7 +465,7 @@ async def handle_callback(cq: dict[str, Any]) -> None:
         poll_id, slot = parts[1], int(parts[2])
         poll = await db.get_poll(poll_id)
         if not poll or poll.get("status") != "live":
-            await tg.answer_callback(cq_id, "Poll band hai ya delete ho chuka hai.", show_alert=True)
+            await tg.answer_callback(cq_id, "Ye voting band ho chuki hai.", show_alert=True)
             return
 
         cand = next((c for c in poll.get("candidates", []) if int(c["slot"]) == slot), None)
@@ -443,18 +473,23 @@ async def handle_callback(cq: dict[str, Any]) -> None:
             await tg.answer_callback(cq_id, "Naam list se hat chuka hai.", show_alert=True)
             return
 
-        gcfg = await db.get_global()
-        fj_target = gcfg.get("force_join_chat_id") or gcfg.get("force_join_chat")
-        if fj_target:
-            member_ok = await tg.is_member(fj_target, user_id)
+        # Force Join hamesha ON (forwarded post par bhi channel check hoga)
+        pub_cids = [int(p["chat_id"]) for p in poll.get("published", [])]
+        if not pub_cids:
+            pub_cids = [chat_id]
+        check_cids = [chat_id] if chat_id in pub_cids else pub_cids
+        for check_cid in check_cids:
+            member_ok = await tg.is_member(check_cid, user_id)
             if member_ok is False:
-                fj_label = gcfg.get("force_join_chat") or "channel"
-                await tg.answer_callback(cq_id, f"Pehle {fj_label} join karo!", show_alert=True)
+                await tg.answer_callback(cq_id, "Pehle channel join karo, phir vote do!", show_alert=True)
+                return
+            if member_ok is None:
+                await tg.answer_callback(cq_id, "Join verify nahi ho paya. Thodi der baad try karo.", show_alert=True)
                 return
 
         res = await db.cast_vote(poll_id, user_id, slot, False)
         if res == "ok":
-            await tg.answer_callback(cq_id, f"✅ Vote: {cand['name']}", show_alert=True)
+            await tg.answer_callback(cq_id, f"✅ Vote mil gaya: {cand['name']}", show_alert=True)
             schedule_refresh(poll_id)
         else:
             await tg.answer_callback(cq_id, "Aap pehle hi vote de chuke ho!", show_alert=True)
@@ -470,7 +505,13 @@ async def handle_callback(cq: dict[str, Any]) -> None:
         await send_panel(chat_id, msg_id)
         return
 
+    if data == "m:live":
+        await tg.answer_callback(cq_id)
+        await show_live(chat_id, msg_id)
+        return
+
     if data == "m:new":
+        _panel_views.pop(chat_id, None)
         await db.set_state(user_id, "new_poll")
         await tg.answer_callback(cq_id)
         await tg.send_message(chat_id, "Poll ka title bhejo (cancel: /cancel):")
@@ -499,20 +540,8 @@ async def handle_callback(cq: dict[str, Any]) -> None:
         await show_emoji(chat_id, msg_id)
         return
 
-    if data == "m:fj":
-        await db.set_state(user_id, "edit_global_fj")
-        await tg.answer_callback(cq_id)
-        await show_fj(chat_id, msg_id)
-        return
-
-    if data == "fj:clear":
-        await db.clear_state(user_id)
-        await db.set_global({"force_join_chat": "", "force_join_chat_id": None})
-        await tg.answer_callback(cq_id, "Force Join OFF.")
-        await show_fj(chat_id, msg_id)
-        return
-
     if data == "m:chats":
+        _panel_views.pop(chat_id, None)
         await tg.answer_callback(cq_id)
         chats = await db.list_chats()
         rows = [[make_btn("➕ Add New Chat ID", "c:add", style="success")]]
@@ -523,9 +552,10 @@ async def handle_callback(cq: dict[str, Any]) -> None:
         return
 
     if data == "c:add":
+        _panel_views.pop(chat_id, None)
         await db.set_state(user_id, "add_chat")
         await tg.answer_callback(cq_id)
-        await tg.send_message(chat_id, "Bot ko Admin banao, phir <code>@username</code>, <code>-100...</code> ID bhejo ya post forward karo.")
+        await tg.send_message(chat_id, "Bot ko Admin banao (Post, Edit, Delete), phir <code>@username</code>, <code>-100...</code> ID bhejo ya post forward karo.")
         return
 
     if data.startswith("c:del:"):
@@ -540,7 +570,85 @@ async def handle_callback(cq: dict[str, Any]) -> None:
         await tg.edit_message_text(chat_id, msg_id, "<b>📢 Saved Channels</b>", {"inline_keyboard": rows})
         return
 
+    if data == "m:stop":
+        _panel_views.pop(chat_id, None)
+        await tg.answer_callback(cq_id)
+        live_polls = await get_live_polls()
+        if not live_polls:
+            await tg.edit_message_text(
+                chat_id,
+                msg_id,
+                "Abhi koi live voting nahi chal rahi hai.",
+                {"inline_keyboard": [[make_btn("⬅️ Back", "m:home", style="primary")]]},
+            )
+            return
+        rows = [[make_btn(f"🛑 STOP ALL ({len(live_polls)})", "stopall:ask", style="danger")]]
+        for p in live_polls[:20]:
+            total = sum(int(c.get("votes", 0)) for c in p.get("candidates", []))
+            rows.append([make_btn(f"⏹ {p['title'][:24]} ({total} votes)", f"stopask:{p['_id']}", style="danger")])
+        rows.append([make_btn("⬅️ Back", "m:home", style="primary")])
+        await tg.edit_message_text(chat_id, msg_id, "<b>Kaun si voting stop karni hai?</b>", {"inline_keyboard": rows})
+        return
+
+    if data.startswith("stopask:"):
+        _panel_views.pop(chat_id, None)
+        pid = data.split(":", 1)[1]
+        target_p = await db.get_poll(pid)
+        if not target_p or target_p.get("status") != "live":
+            await tg.answer_callback(cq_id, "Ye poll already band hai.", show_alert=True)
+            return
+        await tg.answer_callback(cq_id)
+        kb = {"inline_keyboard": [[make_btn("✅ Haan Stop Karo", f"stopok:{pid}", style="danger"), make_btn("Cancel", "m:stop")]]}
+        await tg.edit_message_text(chat_id, msg_id, f"<b>{html.escape(target_p['title'])}</b> ki voting stop karein?", kb)
+        return
+
+    if data.startswith("stopok:"):
+        pid = data.split(":", 1)[1]
+        res = await stop_single_poll(pid)
+        if not res:
+            await tg.answer_callback(cq_id, "Poll nahi mila.", show_alert=True)
+            await send_panel(chat_id, msg_id)
+            return
+        wtext, upd = res
+        await tg.answer_callback(cq_id, "Voting stopped!")
+        await refresh_owner_views()
+        await tg.edit_message_text(
+            chat_id,
+            msg_id,
+            f"⏹ <b>Voting Stopped!</b>\nWinner: <b>{html.escape(wtext)}</b>\nUpdated Posts: <b>{upd}</b>",
+            {"inline_keyboard": [[make_btn("⬅️ Panel", "m:home", style="primary")]]},
+        )
+        return
+
+    if data == "stopall:ask":
+        _panel_views.pop(chat_id, None)
+        live_polls = await get_live_polls()
+        if not live_polls:
+            await tg.answer_callback(cq_id, "Koi live poll nahi hai.", show_alert=True)
+            return
+        await tg.answer_callback(cq_id)
+        kb = {"inline_keyboard": [[make_btn(f"🛑 Haan Sab ({len(live_polls)}) Stop", "stopall:ok", style="danger"), make_btn("Cancel", "m:stop")]]}
+        await tg.edit_message_text(chat_id, msg_id, f"Sabhi <b>{len(live_polls)}</b> live voting posts stop karein?", kb)
+        return
+
+    if data == "stopall:ok":
+        live_polls = await get_live_polls()
+        stopped = 0
+        for p in live_polls:
+            if await stop_single_poll(p["_id"]):
+                stopped += 1
+        await tg.answer_callback(cq_id, f"{stopped} stopped!")
+        await refresh_owner_views()
+        await tg.edit_message_text(
+            chat_id,
+            msg_id,
+            f"🛑 <b>{stopped}</b> live poll(s) stop ho gaye!",
+            {"inline_keyboard": [[make_btn("⬅️ Panel", "m:home", style="primary")]]},
+        )
+        return
+
     if data == "m:delpost":
+        _panel_views.pop(chat_id, None)
         await tg.answer_callback(cq_id)
         polls = await db.list_polls()
         if not polls:
@@ -548,8 +656,8 @@ async def handle_callback(cq: dict[str, Any]) -> None:
             return
         rows = []
         for p in polls[:25]:
-            tag = " • LIVE" if p.get("published") else ""
-            rows.append([make_btn(f"🗑 {p['title'][:28]}{tag}", f"dpask:{p['_id']}", style="danger")])
+            tag = " • LIVE" if p.get("status") == "live" else (" • STOP" if p.get("status") == "ended" else "")
+            rows.append([make_btn(f"🗑 {p['title'][:26]}{tag}", f"dpask:{p['_id']}", style="danger")])
         rows.append([make_btn("⬅️ Back", "m:home")])
         await tg.edit_message_text(chat_id, msg_id, "<b>Kaun sa post delete karna hai?</b>", {"inline_keyboard": rows})
         return
@@ -583,6 +691,7 @@ async def handle_callback(cq: dict[str, Any]) -> None:
                 errs.append(str(res.get("description", "Error")))
         await db.delete_poll(pid)
         await tg.answer_callback(cq_id, "Deleted!")
+        await refresh_owner_views()
         msg_txt = f"✅ <b>{html.escape(target_p['title'])}</b> delete ho gaya."
         if pub_list:
             msg_txt += f"\nChannel post deleted: <b>{del_ok}/{len(pub_list)}</b>"
@@ -600,6 +709,7 @@ async def handle_callback(cq: dict[str, Any]) -> None:
         if not is_owner(user_id):
             await tg.answer_callback(cq_id, "Sirf Owner.", show_alert=True)
             return
+        _panel_views.pop(chat_id, None)
         await db.set_state(user_id, "add_admin")
         await tg.answer_callback(cq_id)
         await tg.send_message(chat_id, "Admin ka numeric User ID bhejo ya message forward karo:")
@@ -618,7 +728,7 @@ async def handle_callback(cq: dict[str, Any]) -> None:
 
     poll = await db.get_active_poll()
     if not poll:
-        await tg.answer_callback(cq_id, "Pehle Add Poll dabao!", show_alert=True)
+        await tg.answer_callback(cq_id, "Pehle Add New Poll dabao!", show_alert=True)
         return
 
     if data == "m:addc":
@@ -638,10 +748,11 @@ async def handle_callback(cq: dict[str, Any]) -> None:
         return
 
     if data == "m:send":
-        await tg.answer_callback(cq_id)
         if not poll.get("candidates"):
-            await tg.answer_callback(cq_id, "Pehle Add Naam se naam daalo!", show_alert=True)
+            await tg.answer_callback(cq_id, "Pehle Add / Edit Naam se kam se kam 1 naam daalo!", show_alert=True)
             return
+        _panel_views.pop(chat_id, None)
+        await tg.answer_callback(cq_id)
         chats = await db.list_chats()
         if not chats:
             await tg.edit_message_text(chat_id, msg_id, "Pehle <b>Add Chat ID</b> se channel add karo.", {"inline_keyboard": [[make_btn("⬅️ Back", "m:home")]]})
@@ -669,6 +780,7 @@ async def handle_callback(cq: dict[str, Any]) -> None:
             return
         sent_msg_id = int(res["result"]["message_id"])
         await db.add_published(poll["_id"], target_cid, sent_msg_id, False)
+        await refresh_owner_views()
         ch_info = await db.get_chat(target_cid)
         link = _build_post_link(ch_info, target_cid, sent_msg_id)
         kb_done = {"inline_keyboard": ([[make_btn("🔗 Post Dekho", url=link, style="primary")]] if link else []) + [[make_btn("⬅️ Panel", "m:home")]]}
@@ -679,13 +791,20 @@ async def handle_callback(cq: dict[str, Any]) -> None:
 async def handle_chat_member(upd: dict[str, Any]) -> None:
     chat = upd.get("chat") or {}
     chat_id = int(chat.get("id", 0))
-    old_st = (upd.get("old_chat_member") or {}).get("status", "")
+    old_member = upd.get("old_chat_member") or {}
     new_member = upd.get("new_chat_member") or {}
+    old_st = old_member.get("status", "")
     new_st = new_member.get("status", "")
     user_id = int((new_member.get("user") or {}).get("id", 0))
     if not chat_id or not user_id:
         return
-    if old_st in ("member", "administrator", "restricted", "creator") and new_st in ("left", "kicked"):
+    was_in = old_st in ("member", "administrator", "creator") or (
+        old_st == "restricted" and bool(old_member.get("is_member", False))
+    )
+    is_out = new_st in ("left", "kicked") or (
+        new_st == "restricted" and not bool(new_member.get("is_member", False))
+    )
+    if was_in and is_out:
         affected = await db.remove_user_votes_for_chat(chat_id, user_id)
         for pid in affected:
             schedule_refresh(pid)

@@ -231,19 +231,12 @@ class Database:
         await self.sync_counts(poll_id)
 
     async def remove_user_votes_for_chat(self, chat_id: int, user_id: int) -> list[str]:
-        g = await self.get_global()
-        or_clauses: list[dict[str, Any]] = [
-            {"published.chat_id": chat_id},
-            {"force_join_chat_id": chat_id},
-        ]
-        if g.get("force_join_chat_id") == chat_id:
-            or_clauses.append({"force_join": True, "force_join_chat_id": None})
         polls = await self.polls.find(
-            {"status": "live", "auto_remove_leave": True, "$or": or_clauses}
+            {"status": "live", "published.chat_id": int(chat_id)}
         ).to_list(length=50)
         affected: list[str] = []
         for poll in polls:
-            res = await self.votes.delete_one({"poll_id": poll["_id"], "user_id": user_id})
+            res = await self.votes.delete_one({"poll_id": poll["_id"], "user_id": int(user_id)})
             if res.deleted_count > 0:
                 await self.sync_counts(poll["_id"])
                 affected.append(poll["_id"])
