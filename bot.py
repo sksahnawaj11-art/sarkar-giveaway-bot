@@ -454,23 +454,23 @@ async def handle_callback(cq: dict[str, Any]) -> None:
     msg_id = int(msg.get("message_id", 0))
 
     if data.startswith("ended:"):
-        await tg.answer_callback(cq_id, "Ye voting band ho chuki hai.", show_alert=True)
+        await tg.answer_callback(cq_id, "Voting has ended.", show_alert=False)
         return
 
     if data.startswith("v:"):
         parts = data.split(":")
         if len(parts) != 3 or not parts[2].isdigit():
-            await tg.answer_callback(cq_id, "Invalid button.", show_alert=True)
+            await tg.answer_callback(cq_id, "Invalid button.", show_alert=False)
             return
         poll_id, slot = parts[1], int(parts[2])
         poll = await db.get_poll(poll_id)
         if not poll or poll.get("status") != "live":
-            await tg.answer_callback(cq_id, "Ye voting band ho chuki hai.", show_alert=True)
+            await tg.answer_callback(cq_id, "Voting has ended.", show_alert=False)
             return
 
         cand = next((c for c in poll.get("candidates", []) if int(c["slot"]) == slot), None)
         if not cand:
-            await tg.answer_callback(cq_id, "Naam list se hat chuka hai.", show_alert=True)
+            await tg.answer_callback(cq_id, "This option is no longer available.", show_alert=False)
             return
 
         # Force Join hamesha ON (forwarded post par bhi channel check hoga)
@@ -481,18 +481,18 @@ async def handle_callback(cq: dict[str, Any]) -> None:
         for check_cid in check_cids:
             member_ok = await tg.is_member(check_cid, user_id)
             if member_ok is False:
-                await tg.answer_callback(cq_id, "Pehle channel join karo, phir vote do!", show_alert=True)
+                await tg.answer_callback(cq_id, "You have not joined this channel yet! Please join first to vote.", show_alert=True)
                 return
             if member_ok is None:
-                await tg.answer_callback(cq_id, "Join verify nahi ho paya. Thodi der baad try karo.", show_alert=True)
+                await tg.answer_callback(cq_id, "Could not verify channel membership. Please try again.", show_alert=True)
                 return
 
         res = await db.cast_vote(poll_id, user_id, slot, False)
         if res == "ok":
-            await tg.answer_callback(cq_id, f"✅ Vote mil gaya: {cand['name']}", show_alert=True)
+            await tg.answer_callback(cq_id, "✅ Verified! Vote submitted successfully.", show_alert=False)
             schedule_refresh(poll_id)
         else:
-            await tg.answer_callback(cq_id, "Aap pehle hi vote de chuke ho!", show_alert=True)
+            await tg.answer_callback(cq_id, "Already voted in this poll!", show_alert=False)
         return
 
     if not await is_admin(user_id):

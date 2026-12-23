@@ -48,14 +48,14 @@ def get_poll_tagline(poll: dict[str, Any]) -> str:
 
 def render_poll_text(poll: dict[str, Any]) -> str:
     title = html.escape(poll.get("title", "Vote"))
+    border = "━━━━━━━━━━━━━━━━━━"
     if poll.get("status") == "ended":
         top, winners = compute_winners(poll.get("candidates", []))
         if winners:
             wnames = html.escape(" & ".join(w["name"] for w in winners))
-            return f"<b>{title}</b>\n<i>Voting Stopped • 🏆 {wnames} ({top})</i>"
-        return f"<b>{title}</b>\n<i>Voting Stopped</i>"
-    tagline = html.escape(get_poll_tagline(poll))
-    return f"<b>{title}</b>\n<i>{tagline}</i>"
+            return f"<b>{title}</b>\n{border}\n<i>Voting Stopped • 🏆 {wnames} ({top})</i>"
+        return f"<b>{title}</b>\n{border}\n<i>Voting Stopped</i>"
+    return f"<b>{title}</b>\n{border}"
 
 
 def render_poll_keyboard(
