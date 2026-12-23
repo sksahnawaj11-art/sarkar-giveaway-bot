@@ -1,6 +1,7 @@
 import html
 from typing import Any
 
+_OLD_DEFAULT_DESC = "Neeche green button dabakar apne favourite naam ko vote do."
 _SMALL_CAPS_MAP = str.maketrans(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
     "ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘǫʀꜱᴛᴜᴠᴡxʏᴢᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘǫʀꜱᴛᴜᴠᴡxʏᴢ",
@@ -36,34 +37,20 @@ def compute_winners(candidates: list[dict[str, Any]]) -> tuple[int, list[dict[st
     top = max(int(c.get("votes", 0)) for c in candidates)
     if top <= 0:
         return 0, []
-    winners = [c for c in candidates if int(c.get("votes", 0)) == top]
-    return top, winners
+    return top, [c for c in candidates if int(c.get("votes", 0)) == top]
 
 
 def render_poll_text(poll: dict[str, Any]) -> str:
     fancy = bool(poll.get("fancy_font", False))
-    title = html.escape(fmt_text(poll.get("title", "Giveaway Vote"), fancy))
-    desc = html.escape(poll.get("description", ""))
-    cands = poll.get("candidates", [])
-    total = sum(int(c.get("votes", 0)) for c in cands)
-    status = poll.get("status", "draft")
-
-    lines = [
-        f"<b>{title}</b>",
-        "──────────────────",
-    ]
+    title = html.escape(fmt_text(poll.get("title", "Vote"), fancy))
+    desc_raw = (poll.get("description") or "").strip()
+    desc = "" if desc_raw == _OLD_DEFAULT_DESC else html.escape(desc_raw)
+    lines = [f"<b>{title}</b>"]
     if desc:
         lines.append(desc)
-        lines.append("")
-
-    if status == "ended":
-        winner_text = html.escape(poll.get("winner_text") or "Koi vote nahi aaya")
-        lines.append(f"<blockquote>🏆 Winner: <b>{winner_text}</b>\n🗳 Total Votes: <b>{total}</b>  •  Status: <b>ENDED</b></blockquote>")
-    elif status == "live":
-        lines.append(f"<blockquote>🗳 Total Votes: <b>{total}</b>  •  Status: <b>LIVE</b></blockquote>")
-    else:
-        lines.append(f"<blockquote>🗳 Total Votes: <b>{total}</b>  •  Status: <b>PREVIEW</b></blockquote>")
-
+    if poll.get("status") == "ended":
+        w = html.escape(poll.get("winner_text") or "No votes")
+        lines.append(f"🏆 Winner: <b>{w}</b>")
     out = "\n".join(lines)
     if poll.get("photo_file_id") and len(out) > 1000:
         out = out[:995] + "..."
@@ -80,7 +67,6 @@ def render_poll_keyboard(poll: dict[str, Any], vote_emoji_id: str = "") -> dict[
 
     top_votes, winners = compute_winners(cands)
     winner_slots = {w["slot"] for w in winners} if status == "ended" and top_votes > 0 else set()
-
     emoji_id = vote_emoji_id.strip() or None
     buttons: list[dict[str, Any]] = []
 
@@ -88,9 +74,7 @@ def render_poll_keyboard(poll: dict[str, Any], vote_emoji_id: str = "") -> dict[
         slot = int(c["slot"])
         votes = int(c.get("votes", 0))
         name = fmt_text(c["name"], fancy)
-        label = f"{slot}. {name}"
-        if show_counts:
-            label = f"{label}  •  {votes}"
+        label = f"{name} • {votes}" if show_counts else name
         if status == "ended":
             is_win = slot in winner_slots
             if is_win:
@@ -117,33 +101,10 @@ def render_poll_keyboard(poll: dict[str, Any], vote_emoji_id: str = "") -> dict[
     return {"inline_keyboard": rows}
 
 
-def render_owner_text(poll: dict[str, Any] | None, chat_count: int, global_cfg: dict[str, Any]) -> str:
-    fj = html.escape(str(global_cfg.get("force_join_chat") or "Not Set"))
-    em = html.escape(str(global_cfg.get("vote_emoji_id") or "None"))
-    adm_cnt = len(global_cfg.get("admin_ids", []))
+def render_owner_text(poll: dict[str, Any] | None, chat_count: int = 0, global_cfg: dict[str, Any] | None = None) -> str:
     if not poll:
-        return (
-            "<b>Sarkar Giveaway Panel</b>\n"
-            "──────────────────\n"
-            "Abhi koi poll active nahi hai.\n\n"
-            f"Saved Chats: <b>{chat_count}</b>  •  Admins: <b>{adm_cnt}</b>\n"
-            f"Force Channel: <code>{fj}</code>\n"
-            f"Vote Emoji ID: <code>{em}</code>\n\n"
-            "Shuru karne ke liye <b>Naya Poll</b> dabao."
-        )
-    cands = poll.get("candidates", [])
-    total = sum(int(c.get("votes", 0)) for c in cands)
-    pub_count = len(poll.get("published", []))
-    return (
-        "<b>Sarkar Giveaway Panel</b>\n"
-        "──────────────────\n"
-        f"Active Poll: <b>{html.escape(poll['title'])}</b>\n"
-        f"Status: <b>{poll['status'].upper()}</b>  •  ID: <code>{poll['_id']}</code>\n"
-        f"Participants: <b>{len(cands)}</b>  •  Total Votes: <b>{total}</b>\n"
-        f"Saved Chats: <b>{chat_count}</b>  •  Posted In: <b>{pub_count}</b>\n"
-        f"Force Channel: <code>{fj}</code>  •  Admins: <b>{adm_cnt}</b>\n"
-        f"Vote Emoji ID: <code>{em}</code>"
-    )
+        return "<b>Giveaway Panel</b>\nKoi active poll nahi hai."
+    return f"<b>Giveaway Panel</b>\nActive: <b>{html.escape(poll['title'])}</b> ({poll['status'].upper()})"
 
 
 def render_owner_keyboard() -> dict[str, Any]:
@@ -151,47 +112,26 @@ def render_owner_keyboard() -> dict[str, Any]:
         "inline_keyboard": [
             [
                 make_btn("➕ Naya Poll", "m:new", style="success"),
-                make_btn("📋 Mere Polls", "m:polls", style="primary"),
+                make_btn("👤 Add Naam", "m:addc", style="success"),
             ],
             [
-                make_btn("📢 Channels / Groups", "m:chats", style="primary"),
-                make_btn("👤 Add Naam/Number", "m:addc", style="success"),
+                make_btn("🚀 Send Post", "m:send", style="success"),
+                make_btn("🗑 Delete Post", "m:delpost", style="danger"),
             ],
             [
-                make_btn("👁 Preview Poll", "m:prev", style="primary"),
-                make_btn("🚀 Send to Chat", "m:send", style="success"),
+                make_btn("📢 Channels", "m:chats", style="primary"),
+                make_btn("🏁 End Vote", "m:end", style="danger"),
             ],
             [
-                make_btn("⚙️ Poll Settings", "m:set", style="primary"),
-                make_btn("📊 Leaderboard", "m:lb", style="primary"),
-            ],
-            [
-                make_btn("🛠 Bot Settings", "m:botset", style="primary"),
+                make_btn("⚙️ Settings", "m:set", style="primary"),
                 make_btn("👮 Admins", "m:admins", style="primary"),
             ],
-            [
-                make_btn("🔄 Refresh Live Post", "m:ref", style="primary"),
-                make_btn("🏁 End Voting", "m:end", style="danger"),
-            ],
-        ]
-    }
-
-
-def render_bot_settings_keyboard() -> dict[str, Any]:
-    return {
-        "inline_keyboard": [
-            [
-                make_btn("📌 Force Channel ID", "bs:fj", style="primary"),
-                make_btn("😀 Vote Emoji ID", "bs:emoji", style="primary"),
-            ],
-            [make_btn("🔄 Refresh All Live Posts", "m:ref", style="success")],
-            [make_btn("⬅️ Back to Panel", "m:home", style="primary")],
         ]
     }
 
 
 def render_settings_keyboard(poll: dict[str, Any]) -> dict[str, Any]:
-    lay = "1 / Row" if int(poll.get("layout", 1)) == 1 else "2 / Row"
+    lay = "1/Row" if int(poll.get("layout", 1)) == 1 else "2/Row"
     fj = "ON" if poll.get("force_join", True) else "OFF"
     vc = "ON" if poll.get("allow_change", False) else "OFF"
     ar = "ON" if poll.get("auto_remove_leave", True) else "OFF"
@@ -200,30 +140,38 @@ def render_settings_keyboard(poll: dict[str, Any]) -> dict[str, Any]:
     return {
         "inline_keyboard": [
             [
-                make_btn(f"📐 Layout: {lay}", "tog:layout", style="primary"),
-                make_btn(f"🔢 Counts: {sc}", "tog:show_counts", style="primary"),
+                make_btn("📋 Switch Poll", "m:polls", style="primary"),
+                make_btn("👁 Preview", "m:prev", style="primary"),
+            ],
+            [
+                make_btn("📊 Result", "m:lb", style="primary"),
+                make_btn("🔄 Refresh", "m:ref", style="success"),
+            ],
+            [
+                make_btn("📌 Force Channel", "bs:fj", style="primary"),
+                make_btn("😀 Vote Emoji", "bs:emoji", style="primary"),
+            ],
+            [
+                make_btn(f"📐 Layout: {lay}", "tog:layout"),
+                make_btn(f"🔢 Counts: {sc}", "tog:show_counts"),
             ],
             [
                 make_btn(f"🔒 Force Join: {fj}", "tog:force_join", style="success" if fj == "ON" else None),
-                make_btn(f"♻️ Change Vote: {vc}", "tog:allow_change", style="success" if vc == "ON" else None),
+                make_btn(f"♻️ Change: {vc}", "tog:allow_change", style="success" if vc == "ON" else None),
             ],
             [
-                make_btn(f"🚪 Auto-Remove Leave: {ar}", "tog:auto_remove_leave", style="success" if ar == "ON" else None),
-                make_btn(f"✨ Small-Caps Font: {ff}", "tog:fancy_font", style="success" if ff == "ON" else None),
+                make_btn(f"🚪 Leave Cut: {ar}", "tog:auto_remove_leave", style="success" if ar == "ON" else None),
+                make_btn(f"✨ Font: {ff}", "tog:fancy_font", style="success" if ff == "ON" else None),
             ],
             [
                 make_btn("✏️ Title", "st:title"),
-                make_btn("📝 Description", "st:desc"),
+                make_btn("📝 Note", "st:desc"),
                 make_btn("🖼 Banner", "st:photo"),
             ],
             [
-                make_btn("📌 Poll Force Override", "st:fjchat"),
-                make_btn("👥 Manage List", "st:manage"),
-            ],
-            [
+                make_btn("👥 List", "st:manage"),
                 make_btn("🧹 Reset Votes", "st:resetask", style="danger"),
-                make_btn("🗑 Delete Poll", "st:delask", style="danger"),
             ],
-            [make_btn("⬅️ Back to Panel", "m:home", style="primary")],
+            [make_btn("⬅️ Back", "m:home", style="primary")],
         ]
     }

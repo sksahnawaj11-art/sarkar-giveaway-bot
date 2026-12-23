@@ -183,3 +183,11 @@ class TelegramAPI:
         if status == "restricted":
             return bool(member.get("is_member", False))
         return False
+
+
+    async def delete_message(self, chat_id: int | str, message_id: int) -> dict[str, Any]:
+        return await self.call(
+            "deleteMessage",
+            {"chat_id": chat_id, "message_id": message_id},
+            retry_no_style=False,
+        )

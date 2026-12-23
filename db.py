@@ -110,7 +110,7 @@ class Database:
         doc = {
             "_id": poll_id,
             "title": title.strip()[:120],
-            "description": "Neeche green button dabakar apne favourite naam ko vote do.",
+            "description": "",
             "photo_file_id": None,
             "candidates": [],
             "layout": 1,
