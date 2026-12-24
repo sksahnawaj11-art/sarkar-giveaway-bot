@@ -9,6 +9,8 @@ class Database:
     def __init__(self, uri: str, db_name: str):
         self.client = AsyncIOMotorClient(uri)
         self.db = self.client[db_name]
+        self.users = self.db.users
+        self.bot_chats = self.db.bot_chats
         self.chats = self.db.chats
         self.polls = self.db.polls
         self.votes = self.db.votes
@@ -45,40 +47,22 @@ class Database:
         except Exception:
             pass
 
+        await self.users.create_index("user_id", unique=True)
+        await self.bot_chats.create_index("chat_id", unique=True)
         await self.chats.create_index([("owner_id", 1), ("chat_id", 1)], unique=True)
         await self.polls.create_index([("owner_id", 1), ("created_at", -1)])
         await self.votes.create_index([("poll_id", 1), ("user_id", 1)], unique=True)
         await self.votes.create_index([("poll_id", 1), ("slot", 1)])
         await self.state.create_index("user_id", unique=True)
 
-    # ---------- Global Admins (Sirf Main Owner control) ----------
+    # ---------- Global Settings (Owner Force Join etc.) ----------
     async def get_global(self) -> dict[str, Any]:
         return await self.settings.find_one({"_id": "global"}) or {}
 
     async def set_global(self, fields: dict[str, Any]) -> None:
         await self.settings.update_one({"_id": "global"}, {"$set": fields}, upsert=True)
 
-    async def get_admin_ids(self, owner_id: int) -> set[int]:
-        doc = await self.get_global()
-        ids = {int(x) for x in doc.get("admin_ids", []) if str(x).isdigit()}
-        if owner_id:
-            ids.add(int(owner_id))
-        return ids
-
-    async def add_admin(self, user_id: int) -> None:
-        await self.settings.update_one(
-            {"_id": "global"},
-            {"$addToSet": {"admin_ids": int(user_id)}},
-            upsert=True,
-        )
-
-    async def remove_admin(self, user_id: int) -> None:
-        await self.settings.update_one(
-            {"_id": "global"},
-            {"$pull": {"admin_ids": int(user_id)}},
-        )
-
-    # ---------- Per-User Settings (Alag active poll & emoji) ----------
+    # ---------- Per-User Settings ----------
     async def get_user_cfg(self, user_id: int) -> dict[str, Any]:
         return await self.settings.find_one({"_id": f"u:{int(user_id)}"}) or {}
 
@@ -101,6 +85,209 @@ class Database:
             return None
         return await self.polls.find_one({"_id": pid, "owner_id": int(user_id)})
 
+    # ---------- Bot Users ----------
+    async def upsert_user(self, user_id: int, first_name: str, username: str | None) -> None:
+        now = int(time.time())
+        await self.users.update_one(
+            {"user_id": int(user_id)},
+            {
+                "$set": {
+                    "first_name": (first_name or "User")[:80],
+                    "username": username or None,
+                    "last_seen": now,
+                    "blocked": False,
+                },
+                "$setOnInsert": {"joined_at": now},
+            },
+            upsert=True,
+        )
+
+    async def get_user(self, user_id: int) -> dict[str, Any] | None:
+        return await self.users.find_one({"user_id": int(user_id)})
+
+    async def set_user_blocked(self, user_id: int, blocked: bool) -> None:
+        await self.users.update_one(
+            {"user_id": int(user_id)},
+            {"$set": {"blocked": bool(blocked)}},
+        )
+
+    async def get_broadcast_user_ids(self) -> list[int]:
+        docs = await self.users.find({"blocked": {"$ne": True}}, {"user_id": 1}).to_list(length=50000)
+        return [int(d["user_id"]) for d in docs if "user_id" in d]
+
+    # ---------- Bot Added Channels (my_chat_member + Add Chat ID) ----------
+    async def upsert_bot_chat(
+        self,
+        chat_id: int,
+        title: str,
+        username: str | None,
+        chat_type: str,
+        added_by: int | None,
+        status: str,
+        can_post: bool,
+    ) -> None:
+        set_fields: dict[str, Any] = {
+            "title": (title or str(chat_id))[:120],
+            "username": username or None,
+            "chat_type": chat_type or "channel",
+            "status": status,
+            "can_post": bool(can_post),
+            "updated_at": int(time.time()),
+        }
+        if added_by:
+            set_fields["added_by"] = int(added_by)
+        await self.bot_chats.update_one(
+            {"chat_id": int(chat_id)},
+            {"$set": set_fields},
+            upsert=True,
+        )
+
+    async def mark_bot_chat_status(self, chat_id: int, status: str) -> None:
+        await self.bot_chats.update_one(
+            {"chat_id": int(chat_id)},
+            {"$set": {"status": status, "updated_at": int(time.time())}},
+        )
+
+    async def get_all_channel_records(self) -> list[dict[str, Any]]:
+        merged: dict[int, dict[str, Any]] = {}
+        dead_ids: set[int] = set()
+
+        async for b in self.bot_chats.find({}):
+            cid = int(b["chat_id"])
+            st = b.get("status", "")
+            if st in ("left", "kicked"):
+                dead_ids.add(cid)
+                continue
+            merged[cid] = {
+                "chat_id": cid,
+                "title": b.get("title") or str(cid),
+                "username": b.get("username"),
+                "chat_type": b.get("chat_type") or "channel",
+                "status": st or "unknown",
+                "owners": [int(b["added_by"])] if b.get("added_by") else [],
+            }
+
+        async for ch in self.chats.find({}):
+            cid = int(ch["chat_id"])
+            if cid in dead_ids:
+                continue
+            oid = int(ch.get("owner_id", 0))
+            if cid not in merged:
+                merged[cid] = {
+                    "chat_id": cid,
+                    "title": ch.get("title") or str(cid),
+                    "username": ch.get("username"),
+                    "chat_type": ch.get("chat_type") or "channel",
+                    "status": "saved",
+                    "owners": [oid] if oid else [],
+                }
+            elif oid and oid not in merged[cid]["owners"]:
+                merged[cid]["owners"].append(oid)
+
+        records = list(merged.values())
+        records.sort(key=lambda r: r["title"].lower())
+        return records
+
+    async def get_all_broadcast_channels(self) -> list[int]:
+        return [int(r["chat_id"]) for r in await self.get_all_channel_records()]
+
+    async def get_user_all_chats(self, user_id: int) -> list[dict[str, Any]]:
+        uid = int(user_id)
+        found: dict[int, dict[str, Any]] = {}
+        async for ch in self.chats.find({"owner_id": uid}):
+            cid = int(ch["chat_id"])
+            found[cid] = {
+                "chat_id": cid,
+                "title": ch.get("title") or str(cid),
+                "username": ch.get("username"),
+                "chat_type": ch.get("chat_type") or "channel",
+                "tag": "saved",
+            }
+        async for b in self.bot_chats.find({"added_by": uid, "status": {"$nin": ["left", "kicked"]}}):
+            cid = int(b["chat_id"])
+            if cid not in found:
+                found[cid] = {
+                    "chat_id": cid,
+                    "title": b.get("title") or str(cid),
+                    "username": b.get("username"),
+                    "chat_type": b.get("chat_type") or "channel",
+                    "tag": "auto",
+                }
+        return list(found.values())
+
+    # ---------- Owner Stats ----------
+    async def get_global_stats(self) -> dict[str, int]:
+        total_users = await self.users.count_documents({})
+        blocked_users = await self.users.count_documents({"blocked": True})
+        total_channels = len(await self.get_all_channel_records())
+        total_polls = await self.polls.count_documents({})
+        live_polls = await self.polls.count_documents({"status": "live"})
+        ended_polls = await self.polls.count_documents({"status": "ended"})
+        draft_polls = max(0, total_polls - live_polls - ended_polls)
+        total_votes = await self.votes.count_documents({})
+        return {
+            "total_users": int(total_users),
+            "blocked_users": int(blocked_users),
+            "total_channels": int(total_channels),
+            "total_polls": int(total_polls),
+            "live_polls": int(live_polls),
+            "ended_polls": int(ended_polls),
+            "draft_polls": int(draft_polls),
+            "total_votes": int(total_votes),
+        }
+
+    async def get_user_summaries(self) -> list[dict[str, Any]]:
+        ch_counts: dict[int, set[int]] = {}
+        async for ch in self.chats.find({}, {"owner_id": 1, "chat_id": 1}):
+            ch_counts.setdefault(int(ch.get("owner_id", 0)), set()).add(int(ch["chat_id"]))
+        async for b in self.bot_chats.find({"status": {"$nin": ["left", "kicked"]}, "added_by": {"$exists": True}}):
+            if b.get("added_by"):
+                ch_counts.setdefault(int(b["added_by"]), set()).add(int(b["chat_id"]))
+
+        poll_stats: dict[int, dict[str, int]] = {}
+        async for p in self.polls.find({}, {"owner_id": 1, "status": 1, "candidates.votes": 1}):
+            oid = int(p.get("owner_id", 0))
+            st = poll_stats.setdefault(oid, {"total": 0, "live": 0, "votes": 0})
+            st["total"] += 1
+            if p.get("status") == "live":
+                st["live"] += 1
+            st["votes"] += sum(int(c.get("votes", 0)) for c in p.get("candidates", []))
+
+        users_map: dict[int, dict[str, Any]] = {}
+        async for u in self.users.find({}):
+            uid = int(u["user_id"])
+            users_map[uid] = {
+                "user_id": uid,
+                "first_name": u.get("first_name") or "User",
+                "username": u.get("username"),
+                "joined_at": int(u.get("joined_at", 0)),
+                "last_seen": int(u.get("last_seen", 0)),
+                "blocked": bool(u.get("blocked", False)),
+            }
+
+        for extra_uid in set(ch_counts.keys()) | set(poll_stats.keys()):
+            if extra_uid and extra_uid not in users_map:
+                users_map[extra_uid] = {
+                    "user_id": extra_uid,
+                    "first_name": f"User {extra_uid}",
+                    "username": None,
+                    "joined_at": 0,
+                    "last_seen": 0,
+                    "blocked": False,
+                }
+
+        items: list[dict[str, Any]] = []
+        for uid, info in users_map.items():
+            ps = poll_stats.get(uid, {"total": 0, "live": 0, "votes": 0})
+            info["channels"] = len(ch_counts.get(uid, set()))
+            info["polls"] = ps["total"]
+            info["live_polls"] = ps["live"]
+            info["votes"] = ps["votes"]
+            items.append(info)
+
+        items.sort(key=lambda x: (-x["live_polls"], -x["channels"], -x["polls"], -x["last_seen"]))
+        return items
+
     # ---------- User Input State ----------
     async def set_state(self, user_id: int, action: str, data: dict | None = None) -> None:
         await self.state.update_one(
@@ -115,7 +302,7 @@ class Database:
     async def clear_state(self, user_id: int) -> None:
         await self.state.delete_one({"user_id": int(user_id)})
 
-    # ---------- Saved Channels / Groups (Per Admin) ----------
+    # ---------- Saved Channels / Groups (Per User) ----------
     async def save_chat(
         self,
         owner_id: int,
@@ -150,7 +337,7 @@ class Database:
     async def delete_chat(self, owner_id: int, chat_id: int) -> None:
         await self.chats.delete_one({"owner_id": int(owner_id), "chat_id": int(chat_id)})
 
-    # ---------- Polls (Per Admin) ----------
+    # ---------- Polls (Per User) ----------
     async def create_poll(self, owner_id: int, title: str) -> dict[str, Any]:
         oid = int(owner_id)
         poll_id = secrets.token_hex(3)
@@ -163,8 +350,6 @@ class Database:
             "candidates": [],
             "layout": 1,
             "force_join": True,
-            "force_join_chat": "",
-            "force_join_chat_id": None,
             "allow_change": False,
             "auto_remove_leave": True,
             "fancy_font": False,
@@ -202,15 +387,16 @@ class Database:
             q["owner_id"] = int(owner_id)
         await self.polls.update_one(q, {"$set": fields})
 
-    async def delete_poll(self, poll_id: str, owner_id: int) -> None:
-        oid = int(owner_id)
-        res = await self.polls.delete_one({"_id": poll_id, "owner_id": oid})
-        if res.deleted_count == 0:
+    async def delete_poll(self, poll_id: str, owner_id: int | None = None) -> None:
+        poll = await self.get_poll(poll_id, owner_id=owner_id)
+        if not poll:
             return
+        real_oid = int(poll.get("owner_id", 0))
+        await self.polls.delete_one({"_id": poll_id})
         await self.votes.delete_many({"poll_id": poll_id})
-        if await self.get_active_poll_id(oid) == poll_id:
-            nxt = await self.polls.find_one({"owner_id": oid}, sort=[("created_at", -1)])
-            await self.set_active_poll_id(oid, nxt["_id"] if nxt else None)
+        if real_oid and await self.get_active_poll_id(real_oid) == poll_id:
+            nxt = await self.polls.find_one({"owner_id": real_oid}, sort=[("created_at", -1)])
+            await self.set_active_poll_id(real_oid, nxt["_id"] if nxt else None)
 
     async def upsert_candidate(self, poll_id: str, slot: int, name: str, owner_id: int) -> None:
         oid = int(owner_id)

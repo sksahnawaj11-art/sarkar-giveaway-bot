@@ -1,7 +1,9 @@
 import html
 import unicodedata
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
+IST = timezone(timedelta(hours=5, minutes=30))
 TITLE_EMOJI = "✨"
 
 TAGLINES = [
@@ -11,6 +13,12 @@ TAGLINES = [
     "Giveaway Vote • Cast your vote!",
     "Tap below & vote your favourite!",
 ]
+
+
+def fmt_ist(ts: int) -> str:
+    if not ts:
+        return "N/A"
+    return datetime.fromtimestamp(int(ts), tz=IST).strftime("%d %b %Y")
 
 
 def _ends_with_emoji(text: str) -> bool:
@@ -140,7 +148,7 @@ def render_poll_keyboard(
 
 def render_live_text(live_polls: list[dict[str, Any]]) -> str:
     if not live_polls:
-        return "<b>📊 Live Votes</b>\n━━━━━━━━━━━━━━━━━━━━━━\nAbhi koi live voting nahi chal rahi hai."
+        return "<b>📊 Live Votes</b>\n━━━━━━━━━━━━━━━━━━━━━━\nAbhi aapki koi live voting nahi chal rahi hai."
     lines = ["<b>📊 Live Running Votes</b>", "━━━━━━━━━━━━━━━━━━━━━━"]
     for p in live_polls[:12]:
         cands = sorted(p.get("candidates", []), key=lambda x: (-int(x.get("votes", 0)), int(x["slot"])))
@@ -161,7 +169,7 @@ def render_owner_text(poll: dict[str, Any] | None, live_polls: list[dict[str, An
     )
     parts = [header]
     if live_polls:
-        lines = ["🟢 <b>ʟɪᴠᴇ ᴠᴏᴛᴇꜱ :</b>"]
+        lines = ["🟢 <b>ᴍᴇʀᴇ ʟɪᴠᴇ ᴠᴏᴛᴇꜱ :</b>"]
         for p in live_polls[:4]:
             cands = sorted(p.get("candidates", []), key=lambda x: (-int(x.get("votes", 0)), int(x["slot"])))
             total = sum(int(c.get("votes", 0)) for c in cands)
@@ -182,27 +190,105 @@ def render_owner_text(poll: dict[str, Any] | None, live_polls: list[dict[str, An
             f"📌 <b>ᴀᴄᴛɪᴠᴇ :</b> {html.escape(poll['title'])}  •  "
             f"👥 <b>ɴᴀᴀᴍ :</b> {len(cands)}  •  🗳 <b>ᴠᴏᴛᴇꜱ :</b> {total}"
         )
-    parts.append("<i>🔒 ꜰᴏʀᴄᴇ ᴊᴏɪɴ &amp; ʟᴇᴀᴠᴇ ᴄᴜᴛ : ᴏɴ</i>")
+    parts.append("<i>🔒 ᴘʀɪᴠᴀᴛᴇ ᴡᴏʀᴋꜱᴘᴀᴄᴇ • ꜰᴏʀᴄᴇ ᴊᴏɪɴ ᴏɴ</i>")
     return "\n".join(parts)
 
 
-def render_owner_keyboard(show_admins: bool = True) -> dict[str, Any]:
-    last_row = [make_btn("📊  Live Votes", "m:live", style="primary")]
-    if show_admins:
-        last_row.append(make_btn("👮  Admins", "m:admins", style="primary"))
+def render_owner_keyboard(is_owner_user: bool = False) -> dict[str, Any]:
+    rows = [
+        [make_btn("➕  Add New Poll", "m:new", style="success")],
+        [make_btn("👤  Add / Edit Naam", "m:addc", style="success")],
+        [make_btn("🚀  Send Post to Channel", "m:send", style="success")],
+        [
+            make_btn("⏹  Stop Vote", "m:stop", style="danger"),
+            make_btn("🗑  Delete Post", "m:delpost", style="danger"),
+        ],
+        [
+            make_btn("📢  Add Chat ID", "m:chats", style="primary"),
+            make_btn("😀  Button Emoji", "m:emoji", style="primary"),
+        ],
+        [make_btn("📊  Live Votes", "m:live", style="primary")],
+    ]
+    if is_owner_user:
+        rows.append([make_btn("👑  Owner Control", "oc:home", style="danger")])
+    return {"inline_keyboard": rows}
+
+
+def render_fj_prompt(title: str, link: str, extra_note: str = "") -> tuple[str, dict[str, Any]]:
+    safe_title = html.escape(title or "Official Channel")
+    lines = [
+        "🔒 <b>ᴊᴏɪɴ ʀᴇǫᴜɪʀᴇᴅ</b>",
+        "━━━━━━━━━━━━━━━━━━━━━━",
+        f"<blockquote>Bot use karne ke liye pehle <b>{safe_title}</b> join karo, phir neeche <b>Verify</b> dabao.</blockquote>",
+    ]
+    if extra_note:
+        lines.append(f"<i>{html.escape(extra_note)}</i>")
+    rows: list[list[dict[str, Any]]] = []
+    if link:
+        rows.append([make_btn("🔗  Join Channel", url=link, style="primary")])
+    rows.append([make_btn("✅  Joined / Verify", "fj:check", style="success")])
+    return "\n".join(lines), {"inline_keyboard": rows}
+
+
+def render_oc_stats_text(stats: dict[str, int]) -> str:
+    return (
+        "📊 <b>All Users Stats</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        "<blockquote>"
+        f"👥 <b>Total Users :</b> {stats['total_users']} (Blocked: {stats['blocked_users']})\n"
+        f"📢 <b>Active Channels :</b> {stats['total_channels']}\n"
+        f"🗳 <b>Total Polls :</b> {stats['total_polls']}\n"
+        f"   ├ 🟢 Live : {stats['live_polls']}\n"
+        f"   ├ ⏹ Stopped : {stats['ended_polls']}\n"
+        f"   └ 📝 Draft : {stats['draft_polls']}\n"
+        f"🔥 <b>Total Votes Cast :</b> {stats['total_votes']}"
+        "</blockquote>\n"
+        "<i>Sirf aapko (Owner) hi sabka data dikhta hai.</i>"
+    )
+
+
+def render_oc_home_text(gcfg: dict[str, Any], stats: dict[str, int]) -> str:
+    fj_on = bool(gcfg.get("bot_fj_enabled", False))
+    fj_chat_id = gcfg.get("bot_fj_chat_id")
+    fj_title = gcfg.get("bot_fj_title") or ""
+    fj_user = gcfg.get("bot_fj_username") or ""
+    fj_link = gcfg.get("bot_fj_link") or (f"https://t.me/{fj_user}" if fj_user else "")
+
+    chat_disp = (
+        f"{fj_title} ({fj_chat_id})"
+        if fj_chat_id
+        else "Not Set"
+    )
+    status_disp = "🟢 ON" if (fj_on and fj_chat_id) else "🔴 OFF"
+    return (
+        "👑 <b>Owner Control Panel</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        "<blockquote>"
+        f"👥 <b>Users :</b> {stats['total_users']}  •  "
+        f"📢 <b>Channels :</b> {stats['total_channels']}  •  "
+        f"🟢 <b>Live :</b> {stats['live_polls']}"
+        "</blockquote>\n"
+        "<b>Bot Start Force Join</b>\n"
+        f"• Status : <b>{status_disp}</b>\n"
+        f"• Chat : <code>{html.escape(chat_disp)}</code>\n"
+        f"• Link : <code>{html.escape(fj_link or 'Not Set')}</code>"
+    )
+
+
+def render_oc_home_keyboard(fj_active: bool) -> dict[str, Any]:
+    toggle_label = "🔴 FJ: Turn OFF" if fj_active else "🟢 FJ: Turn ON"
     return {
         "inline_keyboard": [
-            [make_btn("➕  Add New Poll", "m:new", style="success")],
-            [make_btn("👤  Add / Edit Naam", "m:addc", style="success")],
-            [make_btn("🚀  Send Post to Channel", "m:send", style="success")],
+            [make_btn("📊  All Users Stats", "oc:stats", style="primary")],
+            [make_btn("📢  Broadcast", "oc:bc", style="success")],
             [
-                make_btn("⏹  Stop Vote", "m:stop", style="danger"),
-                make_btn("🗑  Delete Post", "m:delpost", style="danger"),
+                make_btn("🔒  Set FJ Chat", "ofj:chat", style="primary"),
+                make_btn("🔗  Set FJ Link", "ofj:link", style="primary"),
             ],
             [
-                make_btn("📢  Add Chat ID", "m:chats", style="primary"),
-                make_btn("😀  Button Emoji", "m:emoji", style="primary"),
+                make_btn(toggle_label, "ofj:toggle", style="danger" if fj_active else "success"),
+                make_btn("🗑  Clear FJ", "ofj:clear", style="danger"),
             ],
-            last_row,
+            [make_btn("⬅️  Back to Panel", "m:home", style="primary")],
         ]
     }
