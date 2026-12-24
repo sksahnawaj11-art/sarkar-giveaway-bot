@@ -123,7 +123,7 @@ def render_poll_text(poll: dict[str, Any]) -> str:
         tagline = html.escape(get_poll_tagline(poll))
         body = f"<blockquote><i>{tagline}</i></blockquote>"
 
-    return f"<b>{safe_title}</b>\n{border}\n{body}\n{promoted_line()}"
+    return f"<b>{safe_title}</b>\n{border}\n{body}"
 
 
 def render_poll_keyboard(
@@ -161,8 +161,7 @@ def render_live_text(live_polls: list[dict[str, Any]]) -> str:
         return (
             "📊 <b>ʟɪᴠᴇ ᴠᴏᴛᴇꜱ</b>\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n"
-            "<blockquote>ᴀʙʜɪ ᴀᴀᴘᴋɪ ᴋᴏɪ ʟɪᴠᴇ ᴠᴏᴛɪɴɢ ɴᴀʜɪ ᴄʜᴀʟ ʀᴀʜɪ ʜᴀɪ.</blockquote>\n"
-            f"{promoted_line()}"
+            "<blockquote>ᴀʙʜɪ ᴀᴀᴘᴋɪ ᴋᴏɪ ʟɪᴠᴇ ᴠᴏᴛɪɴɢ ɴᴀʜɪ ᴄʜᴀʟ ʀᴀʜɪ ʜᴀɪ.</blockquote>"
         )
     lines = ["📊 <b>ʟɪᴠᴇ ʀᴜɴɴɪɴɢ ᴠᴏᴛᴇꜱ</b>", "━━━━━━━━━━━━━━━━━━━━━━"]
     for p in live_polls[:12]:
@@ -173,7 +172,7 @@ def render_live_text(live_polls: list[dict[str, Any]]) -> str:
             lines.append(f"  • {html.escape(c['name'])}: <b>{int(c.get('votes', 0))}</b>")
     if len(live_polls) > 12:
         lines.append(f"\n<i>+{len(live_polls) - 12} ᴀᴜʀ ʟɪᴠᴇ ᴘᴏʟʟꜱ</i>")
-    lines.append(f"\n{promoted_line()}")
+    lines.append(f"")
     out = "\n".join(lines)
     return out[:3900] + "..." if len(out) > 3900 else out
 
@@ -223,7 +222,10 @@ def render_owner_keyboard(is_owner_user: bool = False) -> dict[str, Any]:
             make_btn("📢  ᴀᴅᴅ ᴄʜᴀɴɴᴇʟ / ɢʀᴏᴜᴘ", "m:chats", style="primary"),
             make_btn("😀  ʙᴜᴛᴛᴏɴ ᴇᴍᴏᴊɪ", "m:emoji", style="primary"),
         ],
-        [make_btn("📊  ʟɪᴠᴇ ᴠᴏᴛᴇꜱ", "m:live", style="primary")],
+        [
+            make_btn("📊  ʟɪᴠᴇ ᴠᴏᴛᴇꜱ", "m:live", style="primary"),
+            make_btn("❓  ʜᴏᴡ ᴛᴏ ᴜꜱᴇ", "m:help", style="primary"),
+        ],
     ]
     if is_owner_user:
         rows.append([make_btn("👑  ᴏᴡɴᴇʀ ᴄᴏɴᴛʀᴏʟ", "oc:home", style="danger")])
@@ -239,7 +241,6 @@ def render_fj_prompt(title: str, link: str, extra_note: str = "") -> tuple[str, 
     ]
     if extra_note:
         lines.append(f"<i>{html.escape(extra_note)}</i>")
-    lines.append(promoted_line())
     rows: list[list[dict[str, Any]]] = []
     if link:
         rows.append([make_btn("🔗  ᴊᴏɪɴ / ʀᴇǫᴜᴇꜱᴛ", url=link, style="primary")])
@@ -260,8 +261,7 @@ def render_oc_stats_text(stats: dict[str, int]) -> str:
         f"   ├ ⏹ ꜱᴛᴏᴘᴘᴇᴅ : {stats['ended_polls']}\n"
         f"   └ 📝 ᴅʀᴀꜰᴛ : {stats['draft_polls']}\n"
         f"🔥 <b>ᴛᴏᴛᴀʟ ᴠᴏᴛᴇꜱ :</b> {stats['total_votes']}"
-        "</blockquote>\n"
-        f"{promoted_line()}"
+        "</blockquote>"
     )
 
 
@@ -290,17 +290,25 @@ def render_oc_home_text(gcfg: dict[str, Any], stats: dict[str, int], pending_req
         f"  ├ ʟɪɴᴋ : <code>{html.escape(fj_link or 'ɴᴏᴛ ꜱᴇᴛ')}</code>\n"
         f"  └ ᴘᴇɴᴅɪɴɢ ʀᴇǫꜱ : <b>{int(pending_reqs)}</b>\n"
         f"📋 <b>ʟᴏɢ ɢʀᴏᴜᴘ :</b> {'🟢 ᴏɴ' if log_on else '🔴 ᴏꜰꜰ'}\n"
-        f"  └ ᴄʜᴀᴛ : <code>{html.escape(log_disp)}</code>\n"
-        f"{promoted_line()}"
+        f"  └ ᴄʜᴀᴛ : <code>{html.escape(log_disp)}</code>"
     )
 
 
-def render_oc_home_keyboard(fj_active: bool, log_active: bool) -> dict[str, Any]:
+def render_oc_home_keyboard(
+    fj_active: bool,
+    log_active: bool,
+    ch_count: int = 0,
+    gr_count: int = 0,
+) -> dict[str, Any]:
     toggle_label = "🔴 ꜰᴊ: ᴛᴜʀɴ ᴏꜰꜰ" if fj_active else "🟢 ꜰᴊ: ᴛᴜʀɴ ᴏɴ"
     log_label = "📋 ʟᴏɢ ɢʀᴏᴜᴘ (ᴏɴ)" if log_active else "📋 ʟᴏɢ ɢʀᴏᴜᴘ (ᴏꜰꜰ)"
     return {
         "inline_keyboard": [
             [make_btn("📊  ᴀʟʟ ᴜꜱᴇʀꜱ & ᴀᴅᴍɪɴ ꜱᴛᴀᴛꜱ", "oc:stats", style="primary")],
+            [
+                make_btn(f"📢  ᴄʜᴀɴɴᴇʟꜱ ({ch_count})", "oc:chans:0", style="success"),
+                make_btn(f"🏘  ɢʀᴏᴜᴘꜱ ({gr_count})", "oc:groups:0", style="primary"),
+            ],
             [
                 make_btn("📢  ʙʀᴏᴀᴅᴄᴀꜱᴛ", "oc:bc", style="success"),
                 make_btn(log_label, "oc:log", style="success" if log_active else "primary"),
@@ -333,8 +341,7 @@ def render_oc_log_text(gcfg: dict[str, Any]) -> str:
         f"• ɪᴅ : <code>{log_cid or 'ɴᴏᴛ ꜱᴇᴛ'}</code>\n"
         f"• ᴛʏᴘᴇ : {html.escape(log_user)}"
         "</blockquote>\n"
-        "<i>ʏᴀʜᴀɴ ɴᴇᴡ ꜱᴛᴀʀᴛ, ᴀᴅᴍɪɴ ᴀᴅᴅ/ʀᴇᴍᴏᴠᴇ, ᴀᴜʀ ꜱᴀʀᴇ ɢɪᴠᴇᴀᴡᴀʏ ʟᴏɢꜱ ᴀᴀʏᴇɴɢᴇ.</i>\n"
-        f"{promoted_line()}"
+        "<i>ʏᴀʜᴀɴ ɴᴇᴡ ꜱᴛᴀʀᴛ, ᴀᴅᴍɪɴ ᴀᴅᴅ/ʀᴇᴍᴏᴠᴇ, ᴀᴜʀ ꜱᴀʀᴇ ɢɪᴠᴇᴀᴡᴀʏ ʟᴏɢꜱ ᴀᴀʏᴇɴɢᴇ.</i>"
     )
 
 
@@ -408,6 +415,21 @@ def render_bc_progress_text(
         if len(failed_chats) > limit:
             lines.append(f"  <i>+{len(failed_chats) - limit} ᴀᴜʀ ꜰᴀɪʟᴇᴅ...</i>")
 
-    lines.append(f"\n{promoted_line()}")
+    lines.append(f"")
     out = "\n".join(lines)
     return out[:3900] + "..." if len(out) > 3900 else out
+
+
+def render_help_text() -> str:
+    return (
+        "❓ <b>ʜᴏᴡ ᴛᴏ ᴜꜱᴇ</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        "<blockquote>"
+        "1️⃣ ʙᴏᴛ ᴋᴏ ᴀᴘɴᴇ ᴄʜᴀɴɴᴇʟ ʏᴀ ɢʀᴏᴜᴘ ᴍᴇɪɴ <b>ᴀᴅᴍɪɴ</b> ʙᴀɴᴀᴏ (ᴘᴏꜱᴛ, ᴇᴅɪᴛ, ᴅᴇʟᴇᴛᴇ).\n"
+        "2️⃣ <b>ᴀᴅᴅ ᴄʜᴀɴɴᴇʟ / ɢʀᴏᴜᴘ</b> ᴍᴇɪɴ <code>@username</code>, <code>-100...</code> ɪᴅ ʏᴀ ꜰᴏʀᴡᴀʀᴅ ʙʜᴇᴊᴏ.\n"
+        "3️⃣ <b>ᴀᴅᴅ ɴᴇᴡ ᴘᴏʟʟ</b> ꜱᴇ ɢɪᴠᴇᴀᴡᴀʏ ᴛɪᴛʟᴇ ʙᴀɴᴀᴏ.\n"
+        "4️⃣ <b>ᴀᴅᴅ / ᴇᴅɪᴛ ɴᴀᴀᴍ</b> ᴍᴇɪɴ ɴᴀᴀᴍ ᴅᴀᴀʟᴏ (1 ʟɪɴᴇ = 1 ɴᴀᴀᴍ).\n"
+        "5️⃣ <b>ꜱᴇɴᴅ ᴘᴏꜱᴛ</b> ᴅᴀʙᴀᴋᴀʀ ᴄʜᴀɴɴᴇʟ ʏᴀ ɢʀᴏᴜᴘ ᴍᴇɪɴ ʟɪᴠᴇ ᴋᴀʀᴏ.\n"
+        "6️⃣ <b>ʟɪᴠᴇ ᴠᴏᴛᴇꜱ</b>, <b>ꜱᴛᴏᴘ ᴠᴏᴛᴇ</b>, ᴀᴜʀ <b>ᴅᴇʟᴇᴛᴇ ᴘᴏꜱᴛ</b> ꜱᴇ ꜱᴀʙ ᴄᴏɴᴛʀᴏʟ ᴋᴀʀᴏ."
+        "</blockquote>"
+    )

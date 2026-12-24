@@ -18,9 +18,9 @@ from ui import (
     fmt_date,
     fmt_ist,
     make_btn,
-    promoted_line,
     render_bc_progress_text,
     render_fj_prompt,
+    render_help_text,
     render_live_text,
     render_oc_home_keyboard,
     render_oc_home_text,
@@ -229,8 +229,6 @@ async def notify_user_start(from_user: dict[str, Any], is_new: bool, is_revisit:
         "</blockquote>"
     )
     await send_log(text)
-    if is_new:
-        await notify_owner_dm(text)
 
 
 async def check_bot_fj_status(user_id: int) -> str:
@@ -326,8 +324,7 @@ async def show_emoji(chat_id: int, user_id: int, edit_msg_id: int | None = None)
         f"😀 <b>ʙᴜᴛᴛᴏɴ ᴇᴍᴏᴊɪ</b>\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
         f"<blockquote>• ᴄᴜʀʀᴇɴᴛ : <b>{html.escape(cur)}</b>\n"
-        "ᴋᴏɪ ʙʜɪ ɴᴏʀᴍᴀʟ ᴇᴍᴏᴊɪ ʙʜᴇᴊᴏ (🔥, ❤️, 👍) ʏᴀ <b>ʀᴀɴᴅᴏᴍ</b> ᴅᴀʙᴀᴏ.</blockquote>\n"
-        f"{promoted_line()}"
+        "ᴋᴏɪ ʙʜɪ ɴᴏʀᴍᴀʟ ᴇᴍᴏᴊɪ ʙʜᴇᴊᴏ (🔥, ❤️, 👍) ʏᴀ <b>ʀᴀɴᴅᴏᴍ</b> ᴅᴀʙᴀᴏ.</blockquote>"
     )
     kb = {
         "inline_keyboard": [
@@ -351,8 +348,7 @@ async def show_candidates(chat_id: int, user_id: int, poll: dict[str, Any], edit
         f"👤 <b>ᴀᴅᴅ / ᴇᴅɪᴛ ɴᴀᴀᴍ — {html.escape(poll['title'])}</b>\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
         "<blockquote>ꜱᴇᴇᴅʜᴀ ɴᴀᴀᴍ ʙʜᴇᴊᴏ (1 ʟɪɴᴇ = 1 ɴᴀᴀᴍ):\n"
-        "<code>Rocky\nRahul</code></blockquote>\n"
-        f"{promoted_line()}"
+        "<code>Rocky\nRahul</code></blockquote>"
     )
     if edit_msg_id:
         res = await _edit_html(chat_id, edit_msg_id, text, {"inline_keyboard": rows})
@@ -370,7 +366,12 @@ async def show_oc_home(chat_id: int, user_id: int, edit_msg_id: int | None = Non
     fj_cid = gcfg.get("bot_fj_chat_id")
     pending_reqs = await db.count_join_requests(int(fj_cid)) if fj_cid else 0
     text = render_oc_home_text(gcfg, stats, pending_reqs)
-    kb = render_oc_home_keyboard(fj_active, log_active)
+    kb = render_oc_home_keyboard(
+        fj_active,
+        log_active,
+        int(stats.get("total_channels", 0)),
+        int(stats.get("total_groups", 0)),
+    )
     if edit_msg_id:
         res = await _edit_html(chat_id, edit_msg_id, text, kb)
         if res.get("ok"):
@@ -506,11 +507,16 @@ async def show_oc_chats(chat_id: int, chat_kind: str, page: int, edit_msg_id: in
     is_grp = chat_kind == "group"
     head = f"🏘 <b>ᴀʟʟ ɢʀᴏᴜᴘꜱ ({len(recs)})</b>" if is_grp else f"📢 <b>ᴀʟʟ ᴄʜᴀɴɴᴇʟꜱ ({len(recs)})</b>"
     cb_pfx = "oc:groups" if is_grp else "oc:chans"
+    st_map = {"creator": "👑 Owner", "administrator": "✅ Admin", "saved": "📌 Saved"}
     lines = [f"{head} — ᴘᴀɢᴇ {page + 1}/{max_page + 1}", "━━━━━━━━━━━━━━━━━━━━━━"]
     if not chunk:
         lines.append("ᴀʙʜɪ ᴋᴏɪ ᴀᴄᴛɪᴠᴇ ɢʀᴏᴜᴘ ɴᴀʜɪ ᴍɪʟᴀ." if is_grp else "ᴀʙʜɪ ᴋᴏɪ ᴀᴄᴛɪᴠᴇ ᴄʜᴀɴɴᴇʟ ɴᴀʜɪ ᴍɪʟᴀ.")
     for r in chunk:
-        ref = f"@{r['username']}" if r.get("username") else f"<code>{r['chat_id']}</code>"
+        if r.get("username"):
+            ref = f"@{html.escape(r['username'])} • <code>{r['chat_id']}</code>"
+        else:
+            ref = f"<code>{r['chat_id']}</code>"
+        st_lbl = st_map.get(r.get("status", ""), html.escape(r.get("status", "unknown")))
         if r.get("added_by"):
             aname = html.escape(r.get("added_by_name") or str(r["added_by"]))
             aun = f" (@{html.escape(r['added_by_username'])})" if r.get("added_by_username") else ""
@@ -520,8 +526,9 @@ async def show_oc_chats(chat_id: int, chat_kind: str, page: int, edit_msg_id: in
         else:
             by_txt = "unknown"
         lines.append(
-            f"• <b>{html.escape(r['title'][:28])}</b> ({ref})\n"
-            f"  └ ꜱᴛᴀᴛᴜꜱ: {html.escape(r['status'])} • ʙʏ: {by_txt}"
+            f"• <b>{html.escape(r['title'][:28])}</b>\n"
+            f"  ├ ɪᴅ: {ref}\n"
+            f"  └ ꜱᴛᴀᴛᴜꜱ: {st_lbl} • ʙʏ: {by_txt}"
         )
 
     rows: list[list[dict[str, Any]]] = []
@@ -532,7 +539,11 @@ async def show_oc_chats(chat_id: int, chat_kind: str, page: int, edit_msg_id: in
         nav.append(make_btn("ɴᴇxᴛ ➡️", f"{cb_pfx}:{page + 1}"))
     if nav:
         rows.append(nav)
-    rows.append([make_btn("⬅️ ꜱᴛᴀᴛꜱ", "oc:stats", style="primary")])
+    rows.append([make_btn("🔄 ʀᴇꜰʀᴇꜱʜ", f"{cb_pfx}:{page}", style="success")])
+    rows.append([
+        make_btn("⬅️ ꜱᴛᴀᴛꜱ", "oc:stats", style="primary"),
+        make_btn("👑 ᴏᴡɴᴇʀ ᴄᴏɴᴛʀᴏʟ", "oc:home", style="primary"),
+    ])
     await _edit_html(chat_id, edit_msg_id, "\n".join(lines)[:3950], {"inline_keyboard": rows})
 
 
@@ -962,8 +973,7 @@ async def handle_message(msg: dict[str, Any]) -> None:
             f"✅ <b>ʟᴏɢ ɢʀᴏᴜᴘ ᴄᴏɴɴᴇᴄᴛᴇᴅ</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━━━\n"
             f"<blockquote>• ɢʀᴏᴜᴘ : <b>{html.escape(title)}</b>\n"
-            f"• ᴛɪᴍᴇ : {fmt_ist(int(time.time()))}</blockquote>\n"
-            f"{promoted_line()}",
+            f"• ᴛɪᴍᴇ : {fmt_ist(int(time.time()))}</blockquote>",
         )
         if not test_res.get("ok"):
             await _send_html(chat_id, f"❌ Test message fail: <code>{html.escape(str(test_res.get('description', 'Error')))}</code>\nBot ko Send Messages permission do.")
@@ -1267,7 +1277,7 @@ async def handle_owner_callback(cq_id: str, user_id: int, chat_id: int, msg_id: 
         if not lcid:
             await tg.answer_callback(cq_id, "Pehle Log Group ID set karo!", show_alert=True)
             return
-        res = await _send_html(int(lcid), f"🔔 <b>ᴛᴇꜱᴛ ʟᴏɢ</b>\n{fmt_ist(int(time.time()))}\n{promoted_line()}")
+        res = await _send_html(int(lcid), f"🔔 <b>ᴛᴇꜱᴛ ʟᴏɢ</b>\n{fmt_ist(int(time.time()))}")
         if res.get("ok"):
             await tg.answer_callback(cq_id, "✅ Test log sent!", show_alert=False)
         else:
@@ -1476,6 +1486,17 @@ async def handle_callback(cq: dict[str, Any]) -> None:
     if data == "m:live":
         await tg.answer_callback(cq_id)
         await show_live(chat_id, user_id, msg_id)
+        return
+
+    if data == "m:help":
+        _panel_views.pop(user_id, None)
+        await tg.answer_callback(cq_id)
+        await _edit_html(
+            chat_id,
+            msg_id,
+            render_help_text(),
+            {"inline_keyboard": [[make_btn("⬅️ ʙᴀᴄᴋ", "m:home", style="primary")]]},
+        )
         return
 
     if data == "m:new":
@@ -1837,7 +1858,6 @@ async def handle_my_chat_member(upd: dict[str, Any]) -> None:
             f"• ᴛɪᴍᴇ : {now_str}</blockquote>"
         )
         await send_log(text)
-        await notify_owner_dm(text)
     elif (was_admin and not is_admin_now) or (new_st in ("left", "kicked") and old_st not in ("left", "kicked")):
         label = f"🗑 <b>ʙᴏᴛ ʀᴇᴍᴏᴠᴇᴅ ({k_label})</b>" if new_st in ("left", "kicked") else f"⚠️ <b>ʙᴏᴛ ᴅᴇᴍᴏᴛᴇᴅ ({k_label})</b>"
         text = (
@@ -1850,7 +1870,6 @@ async def handle_my_chat_member(upd: dict[str, Any]) -> None:
             f"• ᴛɪᴍᴇ : {now_str}</blockquote>"
         )
         await send_log(text)
-        await notify_owner_dm(text)
 
 
 async def handle_chat_join_request(upd: dict[str, Any]) -> None:
