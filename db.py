@@ -447,6 +447,18 @@ class Database:
             nxt = await self.polls.find_one({"owner_id": real_oid}, sort=[("created_at", -1)])
             await self.set_active_poll_id(real_oid, nxt["_id"] if nxt else None)
 
+    async def delete_all_polls(self, owner_id: int) -> list[dict[str, Any]]:
+        oid = int(owner_id)
+        polls = await self.polls.find({"owner_id": oid}).to_list(length=1000)
+        if not polls:
+            await self.set_active_poll_id(oid, None)
+            return []
+        pids = [p["_id"] for p in polls]
+        await self.votes.delete_many({"poll_id": {"$in": pids}})
+        await self.polls.delete_many({"owner_id": oid})
+        await self.set_active_poll_id(oid, None)
+        return polls
+
     async def upsert_candidate(self, poll_id: str, slot: int, name: str, owner_id: int) -> None:
         oid = int(owner_id)
         poll = await self.get_poll(poll_id, owner_id=oid)
