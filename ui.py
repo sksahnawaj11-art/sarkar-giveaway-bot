@@ -215,9 +215,10 @@ def render_owner_text(
     if poll:
         cands = poll.get("candidates", [])
         total = sum(int(c.get("votes", 0)) for c in cands)
+        btn_disp = str(len(cands)) if cands else "ᴀᴜᴛᴏ (ᴠᴏᴛᴇ)"
         parts.append(
             f"📌 <b>ᴀᴄᴛɪᴠᴇ :</b> {html.escape(poll['title'])}  •  "
-            f"👥 <b>ɴᴀᴀᴍ :</b> {len(cands)}  •  🗳 <b>ᴠᴏᴛᴇꜱ :</b> {total}"
+            f"🔘 <b>ʙᴜᴛᴛᴏɴ :</b> {btn_disp}  •  🗳 <b>ᴠᴏᴛᴇꜱ :</b> {total}"
         )
     parts.append(promoted_line())
     return "\n".join(parts)
@@ -226,7 +227,7 @@ def render_owner_text(
 def render_owner_keyboard(is_owner_user: bool = False) -> dict[str, Any]:
     rows = [
         [make_btn("➕  ᴀᴅᴅ ɴᴇᴡ ᴘᴏʟʟ", "m:new", style="success")],
-        [make_btn("👤  ᴀᴅᴅ / ᴇᴅɪᴛ ɴᴀᴀᴍ", "m:addc", style="success")],
+        [make_btn("🗳  ᴠᴏᴛᴇ ʙᴜᴛᴛᴏɴ ɴᴀᴍᴇ", "m:addc", style="success")],
         [make_btn("🚀  ꜱᴇɴᴅ ᴘᴏꜱᴛ ᴛᴏ ᴄʜᴀɴɴᴇʟ / ɢʀᴏᴜᴘ", "m:send", style="success")],
         [
             make_btn("⏹  ꜱᴛᴏᴘ ᴠᴏᴛᴇ", "m:stop", style="danger"),
@@ -442,7 +443,7 @@ def render_help_text() -> str:
         "1️⃣ ʙᴏᴛ ᴋᴏ ᴀᴘɴᴇ ᴄʜᴀɴɴᴇʟ ʏᴀ ɢʀᴏᴜᴘ ᴍᴇɪɴ <b>ᴀᴅᴍɪɴ</b> ʙᴀɴᴀᴏ (ᴘᴏꜱᴛ, ᴇᴅɪᴛ, ᴅᴇʟᴇᴛᴇ).\n"
         "2️⃣ <b>ᴀᴅᴅ ᴄʜᴀɴɴᴇʟ / ɢʀᴏᴜᴘ</b> ᴍᴇɪɴ <code>@username</code>, <code>-100...</code> ɪᴅ ʏᴀ ꜰᴏʀᴡᴀʀᴅ ʙʜᴇᴊᴏ.\n"
         "3️⃣ <b>ᴀᴅᴅ ɴᴇᴡ ᴘᴏʟʟ</b> ꜱᴇ ɢɪᴠᴇᴀᴡᴀʏ ᴛɪᴛʟᴇ ʙᴀɴᴀᴏ.\n"
-        "4️⃣ <b>ᴀᴅᴅ / ᴇᴅɪᴛ ɴᴀᴀᴍ</b> ᴍᴇɪɴ ɴᴀᴀᴍ ᴅᴀᴀʟᴏ (1 ʟɪɴᴇ = 1 ɴᴀᴀᴍ).\n"
+        "4️⃣ <b>ᴠᴏᴛᴇ ʙᴜᴛᴛᴏɴ ɴᴀᴍᴇ</b> ꜱᴇ ʙᴜᴛᴛᴏɴ ɴᴀᴀᴍ ʀᴀᴋʜᴏ (ʏᴀ ᴋʜᴀᴀʟɪ ᴄʜʜᴏᴅᴏ — ᴀᴜᴛᴏ <code>Vote</code> ʙᴀɴᴇɢᴀ).\n"
         "5️⃣ <b>ꜱᴇɴᴅ ᴘᴏꜱᴛ</b> ᴅᴀʙᴀᴋᴀʀ ᴄʜᴀɴɴᴇʟ ʏᴀ ɢʀᴏᴜᴘ ᴍᴇɪɴ ʟɪᴠᴇ ᴋᴀʀᴏ.\n"
         "6️⃣ <b>ʟɪᴠᴇ ᴠᴏᴛᴇꜱ</b>, <b>ꜱᴛᴏᴘ ᴠᴏᴛᴇ</b>, ᴀᴜʀ <b>ᴅᴇʟᴇᴛᴇ ᴘᴏꜱᴛ</b> ꜱᴇ ꜱᴀʙ ᴄᴏɴᴛʀᴏʟ ᴋᴀʀᴏ."
         "</blockquote>"

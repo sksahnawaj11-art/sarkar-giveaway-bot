@@ -371,13 +371,26 @@ async def show_emoji(chat_id: int, user_id: int, edit_msg_id: int | None = None)
 async def show_candidates(chat_id: int, user_id: int, poll: dict[str, Any], edit_msg_id: int | None = None) -> None:
     _panel_views.pop(user_id, None)
     cands = sorted(poll.get("candidates", []), key=lambda x: x["slot"])
-    rows = [[make_btn(f"{c['name']} • {c.get('votes', 0)}", "m:addc"), make_btn("🗑", f"rm:{c['slot']}", style="danger")] for c in cands]
+    rows = [
+        [make_btn(f"{c['name']} • {c.get('votes', 0)}", "m:addc"), make_btn("🗑", f"rm:{c['slot']}", style="danger")]
+        for c in cands
+    ]
+    if not cands:
+        rows.append([make_btn('⚡ ᴜꜱᴇ ᴅᴇꜰᴀᴜʟᴛ "ᴠᴏᴛᴇ"', "btn:default", style="success")])
     rows.append([make_btn("⬅️ ʙᴀᴄᴋ", "m:home", style="primary")])
+    status_note = (
+        "<i>Abhi koi button set nahi hai — seedha post karoge to automatic <b>Vote</b> button aayega.</i>\n"
+        if not cands
+        else ""
+    )
     text = (
-        f"👤 <b>ᴀᴅᴅ / ᴇᴅɪᴛ ɴᴀᴀᴍ — {html.escape(poll['title'])}</b>\n"
+        f"🗳 <b>ᴠᴏᴛᴇ ʙᴜᴛᴛᴏɴ ɴᴀᴍᴇ — {html.escape(poll['title'])}</b>\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
-        "<blockquote>ꜱᴇᴇᴅʜᴀ ɴᴀᴀᴍ ʙʜᴇᴊᴏ (1 ʟɪɴᴇ = 1 ɴᴀᴀᴍ):\n"
-        "<code>Rocky\nRahul</code></blockquote>"
+        f"{status_note}"
+        "<blockquote>• Button naam bhejo (1 line = 1 button):\n"
+        "<code>Vote</code> ya <code>Rocky\nRahul</code>\n"
+        "• Button rename karne ke liye: <code>1: New Name</code>\n"
+        "• Khaali chhodna ho to <code>skip</code> likho ya Back dabao.</blockquote>"
     )
     if edit_msg_id:
         res = await _edit_html(chat_id, edit_msg_id, text, {"inline_keyboard": rows})
@@ -1059,7 +1072,7 @@ async def handle_message(msg: dict[str, Any]) -> None:
             f"• ᴘᴏʟʟ ɪᴅ : <code>{new_p['_id']}</code>\n"
             f"• ᴛɪᴍᴇ : {fmt_ist(int(time.time()))}</blockquote>"
         ))
-        await _send_html(chat_id, f"✅ ᴘᴏʟʟ ʙᴀɴᴀ: <b>{html.escape(new_p['title'])}</b>\nᴀʙ <b>ᴀᴅᴅ / ᴇᴅɪᴛ ɴᴀᴀᴍ</b> ᴅᴀʙᴀᴏ.")
+        await _send_html(chat_id, f"✅ ᴘᴏʟʟ ʙᴀɴᴀ: <b>{html.escape(new_p['title'])}</b>\nᴀʙ ꜱᴇᴇᴅʜᴀ <b>ꜱᴇɴᴅ ᴘᴏꜱᴛ</b> ᴅᴀʙᴀᴏ (ᴀᴜᴛᴏ <b>Vote</b>), ʏᴀ <b>ᴠᴏᴛᴇ ʙᴜᴛᴛᴏɴ ɴᴀᴍᴇ</b> ꜱᴇᴛ ᴋᴀʀᴏ.")
         await send_panel(chat_id, user_id)
         return
 
@@ -1144,7 +1157,17 @@ async def handle_message(msg: dict[str, Any]) -> None:
 
     if action == "add_candidates":
         if not text:
-            await _send_html(chat_id, "Naam bhejo, jaise: <code>Rocky</code>")
+            await _send_html(chat_id, "Button naam bhejo (jaise <code>Vote</code> ya <code>Rocky</code>), ya <code>skip</code> likho.")
+            return
+        if text.lower() in ("skip", "/skip"):
+            if not poll.get("candidates"):
+                await db.upsert_candidate(poll["_id"], 1, "Vote", owner_id=user_id)
+                reply_txt = '✅ Default <b>Vote</b> button set hai. Ab <b>Send Post</b> dabao.'
+            else:
+                reply_txt = '✅ Existing buttons rakhe gaye. Ab <b>Send Post</b> dabao.'
+            await db.clear_state(user_id)
+            await _send_html(chat_id, reply_txt)
+            await send_panel(chat_id, user_id)
             return
         existing_slots = {int(c["slot"]) for c in poll.get("candidates", [])}
         next_slot = max(existing_slots, default=0) + 1
@@ -1170,7 +1193,7 @@ async def handle_message(msg: dict[str, Any]) -> None:
         await db.clear_state(user_id)
         if poll.get("status") == "live":
             schedule_refresh(poll["_id"])
-        await _send_html(chat_id, f"✅ {added} naam add ho gaya.")
+        await _send_html(chat_id, f"✅ {added} vote button set ho gaya.")
         await send_panel(chat_id, user_id)
         return
 
@@ -1798,7 +1821,7 @@ async def handle_callback(cq: dict[str, Any]) -> None:
             "━━━━━━━━━━━━━━━━━━━━━━\n"
             f"<blockquote>• ꜱᴛᴀᴛᴜꜱ : <b>{st_lbl}</b>\n"
             f"• ɪᴅ : <code>{pid}</code>\n"
-            f"• ɴᴀᴀᴍ : {cands_n}  •  ᴠᴏᴛᴇꜱ : {tot_v}  •  ᴘᴏꜱᴛᴇᴅ : {pub_n}</blockquote>",
+            f"• ʙᴜᴛᴛᴏɴ : {cands_n}  •  ᴠᴏᴛᴇꜱ : {tot_v}  •  ᴘᴏꜱᴛᴇᴅ : {pub_n}</blockquote>",
             kb,
         )
         return
@@ -1855,6 +1878,16 @@ async def handle_callback(cq: dict[str, Any]) -> None:
         await show_candidates(chat_id, user_id, poll, msg_id)
         return
 
+    if data == "btn:default":
+        await db.clear_state(user_id)
+        await db.upsert_candidate(poll["_id"], 1, "Vote", owner_id=user_id)
+        if poll.get("status") == "live":
+            schedule_refresh(poll["_id"])
+        await tg.answer_callback(cq_id, 'Default "Vote" button set!', show_alert=False)
+        fresh = await db.get_poll(poll["_id"], owner_id=user_id)
+        await show_candidates(chat_id, user_id, fresh or poll, msg_id)
+        return
+
     if data.startswith("rm:"):
         await db.remove_candidate(poll["_id"], int(data.split(":")[1]), owner_id=user_id)
         await tg.answer_callback(cq_id, "Removed.")
@@ -1865,9 +1898,6 @@ async def handle_callback(cq: dict[str, Any]) -> None:
         return
 
     if data == "m:send":
-        if not poll.get("candidates"):
-            await tg.answer_callback(cq_id, "Pehle Add / Edit Naam se kam se kam 1 naam daalo!", show_alert=True)
-            return
         _panel_views.pop(user_id, None)
         await tg.answer_callback(cq_id)
         chats = await db.list_chats(user_id)
@@ -1879,7 +1909,8 @@ async def handle_callback(cq: dict[str, Any]) -> None:
             k_icon = "🏘" if c.get("chat_type") in ("group", "supergroup") else "📢"
             rows.append([make_btn(f"{k_icon} {c['title'][:28]}", f"send:{c['chat_id']}", style="success")])
         rows.append([make_btn("⬅️ ʙᴀᴄᴋ", "m:home")])
-        await _edit_html(chat_id, msg_id, "<b>ᴄʜᴀɴɴᴇʟ / ɢʀᴏᴜᴘ ꜱᴇʟᴇᴄᴛ ᴋᴀʀᴏ :</b>", {"inline_keyboard": rows})
+        auto_note = "" if poll.get("candidates") else "\n<i>(Auto button: Vote • 0)</i>"
+        await _edit_html(chat_id, msg_id, f"<b>ᴄʜᴀɴɴᴇʟ / ɢʀᴏᴜᴘ ꜱᴇʟᴇᴄᴛ ᴋᴀʀᴏ :</b>{auto_note}", {"inline_keyboard": rows})
         return
 
     if data.startswith("send:"):
@@ -1889,6 +1920,9 @@ async def handle_callback(cq: dict[str, Any]) -> None:
             await tg.answer_callback(cq_id, "Ye chat aapke account mein saved nahi hai.", show_alert=True)
             return
         await tg.answer_callback(cq_id, "Sending...")
+        if not poll.get("candidates"):
+            await db.upsert_candidate(poll["_id"], 1, "Vote", owner_id=user_id)
+            poll = await db.get_poll(poll["_id"], owner_id=user_id) or poll
         ucfg = await db.get_user_cfg(user_id)
         live_poll = dict(poll)
         live_poll["status"] = "live"
@@ -1915,7 +1949,7 @@ async def handle_callback(cq: dict[str, Any]) -> None:
             "━━━━━━━━━━━━━━━━━━━━━━\n"
             f"<blockquote>• ʙʏ : {_user_tag(from_user, user_id)}\n"
             f"• ᴛɪᴛʟᴇ : <b>{html.escape(poll['title'])}</b>\n"
-            f"• ɴᴀᴀᴍ : {html.escape(c_names[:140])}\n"
+            f"• ʙᴜᴛᴛᴏɴ : {html.escape(c_names[:140])}\n"
             f"• {k_label} : <b>{html.escape(ch_info['title'])}</b> (<code>{html.escape(c_ref)}</code>)\n"
             f"• ᴛɪᴍᴇ : {fmt_ist(int(time.time()))}</blockquote>",
             log_kb,
