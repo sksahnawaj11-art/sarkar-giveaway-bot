@@ -186,7 +186,10 @@ def render_owner_text(poll: dict[str, Any] | None, live_polls: list[dict[str, An
     return "\n".join(parts)
 
 
-def render_owner_keyboard() -> dict[str, Any]:
+def render_owner_keyboard(show_admins: bool = True) -> dict[str, Any]:
+    last_row = [make_btn("📊  Live Votes", "m:live", style="primary")]
+    if show_admins:
+        last_row.append(make_btn("👮  Admins", "m:admins", style="primary"))
     return {
         "inline_keyboard": [
             [make_btn("➕  Add New Poll", "m:new", style="success")],
@@ -200,9 +203,6 @@ def render_owner_keyboard() -> dict[str, Any]:
                 make_btn("📢  Add Chat ID", "m:chats", style="primary"),
                 make_btn("😀  Button Emoji", "m:emoji", style="primary"),
             ],
-            [
-                make_btn("📊  Live Votes", "m:live", style="primary"),
-                make_btn("👮  Admins", "m:admins", style="primary"),
-            ],
+            last_row,
         ]
     }
