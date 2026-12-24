@@ -55,7 +55,7 @@ class Database:
         await self.votes.create_index([("poll_id", 1), ("slot", 1)])
         await self.state.create_index("user_id", unique=True)
 
-    # ---------- Global Settings (Owner Force Join etc.) ----------
+    # ---------- Global Settings (Owner Force Join & Log Group) ----------
     async def get_global(self) -> dict[str, Any]:
         return await self.settings.find_one({"_id": "global"}) or {}
 
@@ -86,10 +86,14 @@ class Database:
         return await self.polls.find_one({"_id": pid, "owner_id": int(user_id)})
 
     # ---------- Bot Users ----------
-    async def upsert_user(self, user_id: int, first_name: str, username: str | None) -> None:
+    async def upsert_user(self, user_id: int, first_name: str, username: str | None) -> tuple[bool, bool]:
+        uid = int(user_id)
         now = int(time.time())
+        existing = await self.users.find_one({"user_id": uid}, {"last_seen": 1})
+        is_new = existing is None
+        is_revisit = bool(existing and (now - int(existing.get("last_seen", 0))) >= 120)
         await self.users.update_one(
-            {"user_id": int(user_id)},
+            {"user_id": uid},
             {
                 "$set": {
                     "first_name": (first_name or "User")[:80],
@@ -101,6 +105,7 @@ class Database:
             },
             upsert=True,
         )
+        return is_new, is_revisit
 
     async def get_user(self, user_id: int) -> dict[str, Any] | None:
         return await self.users.find_one({"user_id": int(user_id)})
@@ -125,6 +130,8 @@ class Database:
         added_by: int | None,
         status: str,
         can_post: bool,
+        added_by_name: str = "",
+        added_by_username: str | None = None,
     ) -> None:
         set_fields: dict[str, Any] = {
             "title": (title or str(chat_id))[:120],
@@ -136,6 +143,10 @@ class Database:
         }
         if added_by:
             set_fields["added_by"] = int(added_by)
+        if added_by_name:
+            set_fields["added_by_name"] = added_by_name[:80]
+        if added_by_username is not None:
+            set_fields["added_by_username"] = added_by_username or None
         await self.bot_chats.update_one(
             {"chat_id": int(chat_id)},
             {"$set": set_fields},
@@ -164,6 +175,9 @@ class Database:
                 "username": b.get("username"),
                 "chat_type": b.get("chat_type") or "channel",
                 "status": st or "unknown",
+                "added_by": b.get("added_by"),
+                "added_by_name": b.get("added_by_name") or "",
+                "added_by_username": b.get("added_by_username"),
                 "owners": [int(b["added_by"])] if b.get("added_by") else [],
             }
 
@@ -179,6 +193,9 @@ class Database:
                     "username": ch.get("username"),
                     "chat_type": ch.get("chat_type") or "channel",
                     "status": "saved",
+                    "added_by": oid or None,
+                    "added_by_name": "",
+                    "added_by_username": None,
                     "owners": [oid] if oid else [],
                 }
             elif oid and oid not in merged[cid]["owners"]:
@@ -188,8 +205,10 @@ class Database:
         records.sort(key=lambda r: r["title"].lower())
         return records
 
-    async def get_all_broadcast_channels(self) -> list[int]:
-        return [int(r["chat_id"]) for r in await self.get_all_channel_records()]
+    async def get_all_broadcast_channels(self, exclude_chat_id: int | None = None) -> list[dict[str, Any]]:
+        recs = await self.get_all_channel_records()
+        ex = int(exclude_chat_id) if exclude_chat_id else None
+        return [r for r in recs if ex is None or int(r["chat_id"]) != ex]
 
     async def get_user_all_chats(self, user_id: int) -> list[dict[str, Any]]:
         uid = int(user_id)

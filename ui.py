@@ -5,6 +5,8 @@ from typing import Any
 
 IST = timezone(timedelta(hours=5, minutes=30))
 TITLE_EMOJI = "✨"
+OWNER_DISPLAY_NAME = "Ｓ⋏ ᰻⃪᱂ །༨ ⋏ ᰻⃪᱂"
+OWNER_DM_URL = "https://t.me/Sarkar_owner1k"
 
 TAGLINES = [
     "Vote for your favourite!",
@@ -15,10 +17,24 @@ TAGLINES = [
 ]
 
 
-def fmt_ist(ts: int) -> str:
+def owner_link() -> str:
+    return f'<a href="{OWNER_DM_URL}">{html.escape(OWNER_DISPLAY_NAME)}</a>'
+
+
+def promoted_line() -> str:
+    return f"ᴘʀᴏᴍᴏᴛᴇᴅ ʙʏ {owner_link()}"
+
+
+def fmt_date(ts: int) -> str:
     if not ts:
         return "N/A"
     return datetime.fromtimestamp(int(ts), tz=IST).strftime("%d %b %Y")
+
+
+def fmt_ist(ts: int) -> str:
+    if not ts:
+        return "N/A"
+    return datetime.fromtimestamp(int(ts), tz=IST).strftime("%d %b %Y, %I:%M %p IST")
 
 
 def _ends_with_emoji(text: str) -> bool:
@@ -51,8 +67,7 @@ def _make_border(text: str) -> str:
             width += 0.9
         else:
             width += 0.8
-    count = max(6, min(22, round(width)))
-    return "━" * count
+    return "━" * max(6, min(22, round(width)))
 
 
 def make_btn(
@@ -101,15 +116,14 @@ def render_poll_text(poll: dict[str, Any]) -> str:
         top, winners = compute_winners(poll.get("candidates", []))
         if winners:
             wnames = html.escape(" & ".join(w["name"] for w in winners))
-            return (
-                f"<b>{safe_title}</b>\n"
-                f"{border}\n"
-                f"<blockquote><i>Voting Stopped • 🏆 {wnames} ({top})</i></blockquote>"
-            )
-        return f"<b>{safe_title}</b>\n{border}\n<blockquote><i>Voting Stopped</i></blockquote>"
+            body = f"<blockquote><i>ᴠᴏᴛɪɴɢ ꜱᴛᴏᴘᴘᴇᴅ • 🏆 {wnames} ({top})</i></blockquote>"
+        else:
+            body = "<blockquote><i>ᴠᴏᴛɪɴɢ ꜱᴛᴏᴘᴘᴇᴅ</i></blockquote>"
+    else:
+        tagline = html.escape(get_poll_tagline(poll))
+        body = f"<blockquote><i>{tagline}</i></blockquote>"
 
-    tagline = html.escape(get_poll_tagline(poll))
-    return f"<b>{safe_title}</b>\n{border}\n<blockquote><i>{tagline}</i></blockquote>"
+    return f"<b>{safe_title}</b>\n{border}\n{body}\n{promoted_line()}"
 
 
 def render_poll_keyboard(
@@ -133,38 +147,40 @@ def render_poll_keyboard(
         if status == "ended":
             is_win = slot in win_slots
             label = f"🏆 {c['name']} • {votes}" if is_win else f"{c['name']} • {votes}"
-            rows.append(
-                [make_btn(label, callback_data=f"ended:{poll_id}", style="success" if is_win else None)]
-            )
+            rows.append([make_btn(label, callback_data=f"ended:{poll_id}", style="success" if is_win else None)])
         else:
             label = f"{c['name']} • {votes}"
             if not eid and etext:
                 label = f"{etext} {label}"
-            rows.append(
-                [make_btn(label, callback_data=f"v:{poll_id}:{slot}", style="success", emoji_id=eid)]
-            )
+            rows.append([make_btn(label, callback_data=f"v:{poll_id}:{slot}", style="success", emoji_id=eid)])
     return {"inline_keyboard": rows}
 
 
 def render_live_text(live_polls: list[dict[str, Any]]) -> str:
     if not live_polls:
-        return "<b>📊 Live Votes</b>\n━━━━━━━━━━━━━━━━━━━━━━\nAbhi aapki koi live voting nahi chal rahi hai."
-    lines = ["<b>📊 Live Running Votes</b>", "━━━━━━━━━━━━━━━━━━━━━━"]
+        return (
+            "📊 <b>ʟɪᴠᴇ ᴠᴏᴛᴇꜱ</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            "<blockquote>ᴀʙʜɪ ᴀᴀᴘᴋɪ ᴋᴏɪ ʟɪᴠᴇ ᴠᴏᴛɪɴɢ ɴᴀʜɪ ᴄʜᴀʟ ʀᴀʜɪ ʜᴀɪ.</blockquote>\n"
+            f"{promoted_line()}"
+        )
+    lines = ["📊 <b>ʟɪᴠᴇ ʀᴜɴɴɪɴɢ ᴠᴏᴛᴇꜱ</b>", "━━━━━━━━━━━━━━━━━━━━━━"]
     for p in live_polls[:12]:
         cands = sorted(p.get("candidates", []), key=lambda x: (-int(x.get("votes", 0)), int(x["slot"])))
         total = sum(int(c.get("votes", 0)) for c in cands)
-        lines.append(f"\n🟢 <b>{html.escape(p['title'])}</b> — <b>{total}</b> votes")
+        lines.append(f"\n🟢 <b>{html.escape(p['title'])}</b> — <b>{total}</b> ᴠᴏᴛᴇꜱ")
         for c in cands[:8]:
             lines.append(f"  • {html.escape(c['name'])}: <b>{int(c.get('votes', 0))}</b>")
     if len(live_polls) > 12:
-        lines.append(f"\n<i>+{len(live_polls) - 12} aur live polls</i>")
+        lines.append(f"\n<i>+{len(live_polls) - 12} ᴀᴜʀ ʟɪᴠᴇ ᴘᴏʟʟꜱ</i>")
+    lines.append(f"\n{promoted_line()}")
     out = "\n".join(lines)
     return out[:3900] + "..." if len(out) > 3900 else out
 
 
 def render_owner_text(poll: dict[str, Any] | None, live_polls: list[dict[str, Any]]) -> str:
     header = (
-        "✨ <b>ᴡᴇʟᴄᴏᴍᴇ ᴛᴏ ɢɪᴠᴇᴀᴡᴀʏ ᴘᴏꜱᴛ ʙᴏᴛ</b> ✨\n"
+        f"✨ <b>ᴡᴇʟᴄᴏᴍᴇ ᴛᴏ</b> {owner_link()} ✨\n"
         "━━━━━━━━━━━━━━━━━━━━━━"
     )
     parts = [header]
@@ -178,7 +194,7 @@ def render_owner_text(poll: dict[str, Any] | None, live_polls: list[dict[str, An
             if summary:
                 lines.append(f"  └ {summary}")
         if len(live_polls) > 4:
-            lines.append(f"<i>+{len(live_polls) - 4} aur live...</i>")
+            lines.append(f"<i>+{len(live_polls) - 4} ᴀᴜʀ ʟɪᴠᴇ...</i>")
         parts.append("<blockquote>" + "\n".join(lines) + "</blockquote>")
     elif not poll:
         parts.append("<blockquote>📌 <b>ꜱᴛᴀᴛᴜꜱ :</b> ᴋᴏɪ ᴀᴄᴛɪᴠᴇ ᴘᴏʟʟ ɴᴀʜɪ ʜᴀɪ</blockquote>")
@@ -190,27 +206,27 @@ def render_owner_text(poll: dict[str, Any] | None, live_polls: list[dict[str, An
             f"📌 <b>ᴀᴄᴛɪᴠᴇ :</b> {html.escape(poll['title'])}  •  "
             f"👥 <b>ɴᴀᴀᴍ :</b> {len(cands)}  •  🗳 <b>ᴠᴏᴛᴇꜱ :</b> {total}"
         )
-    parts.append("<i>🔒 ᴘʀɪᴠᴀᴛᴇ ᴡᴏʀᴋꜱᴘᴀᴄᴇ • ꜰᴏʀᴄᴇ ᴊᴏɪɴ ᴏɴ</i>")
+    parts.append(promoted_line())
     return "\n".join(parts)
 
 
 def render_owner_keyboard(is_owner_user: bool = False) -> dict[str, Any]:
     rows = [
-        [make_btn("➕  Add New Poll", "m:new", style="success")],
-        [make_btn("👤  Add / Edit Naam", "m:addc", style="success")],
-        [make_btn("🚀  Send Post to Channel", "m:send", style="success")],
+        [make_btn("➕  ᴀᴅᴅ ɴᴇᴡ ᴘᴏʟʟ", "m:new", style="success")],
+        [make_btn("👤  ᴀᴅᴅ / ᴇᴅɪᴛ ɴᴀᴀᴍ", "m:addc", style="success")],
+        [make_btn("🚀  ꜱᴇɴᴅ ᴘᴏꜱᴛ ᴛᴏ ᴄʜᴀɴɴᴇʟ", "m:send", style="success")],
         [
-            make_btn("⏹  Stop Vote", "m:stop", style="danger"),
-            make_btn("🗑  Delete Post", "m:delpost", style="danger"),
+            make_btn("⏹  ꜱᴛᴏᴘ ᴠᴏᴛᴇ", "m:stop", style="danger"),
+            make_btn("🗑  ᴅᴇʟᴇᴛᴇ ᴘᴏꜱᴛ", "m:delpost", style="danger"),
         ],
         [
-            make_btn("📢  Add Chat ID", "m:chats", style="primary"),
-            make_btn("😀  Button Emoji", "m:emoji", style="primary"),
+            make_btn("📢  ᴀᴅᴅ ᴄʜᴀᴛ ɪᴅ", "m:chats", style="primary"),
+            make_btn("😀  ʙᴜᴛᴛᴏɴ ᴇᴍᴏᴊɪ", "m:emoji", style="primary"),
         ],
-        [make_btn("📊  Live Votes", "m:live", style="primary")],
+        [make_btn("📊  ʟɪᴠᴇ ᴠᴏᴛᴇꜱ", "m:live", style="primary")],
     ]
     if is_owner_user:
-        rows.append([make_btn("👑  Owner Control", "oc:home", style="danger")])
+        rows.append([make_btn("👑  ᴏᴡɴᴇʀ ᴄᴏɴᴛʀᴏʟ", "oc:home", style="danger")])
     return {"inline_keyboard": rows}
 
 
@@ -219,76 +235,164 @@ def render_fj_prompt(title: str, link: str, extra_note: str = "") -> tuple[str, 
     lines = [
         "🔒 <b>ᴊᴏɪɴ ʀᴇǫᴜɪʀᴇᴅ</b>",
         "━━━━━━━━━━━━━━━━━━━━━━",
-        f"<blockquote>Bot use karne ke liye pehle <b>{safe_title}</b> join karo, phir neeche <b>Verify</b> dabao.</blockquote>",
+        f"<blockquote>ʙᴏᴛ ᴜꜱᴇ ᴋᴀʀɴᴇ ᴋᴇ ʟɪʏᴇ ᴘᴇʜʟᴇ <b>{safe_title}</b> ᴊᴏɪɴ ᴋᴀʀᴏ, ᴘʜɪʀ <b>ᴠᴇʀɪꜰʏ</b> ᴅᴀʙᴀᴏ.</blockquote>",
     ]
     if extra_note:
         lines.append(f"<i>{html.escape(extra_note)}</i>")
+    lines.append(promoted_line())
     rows: list[list[dict[str, Any]]] = []
     if link:
-        rows.append([make_btn("🔗  Join Channel", url=link, style="primary")])
-    rows.append([make_btn("✅  Joined / Verify", "fj:check", style="success")])
+        rows.append([make_btn("🔗  ᴊᴏɪɴ ᴄʜᴀɴɴᴇʟ", url=link, style="primary")])
+    rows.append([make_btn("✅  ᴊᴏɪɴᴇᴅ / ᴠᴇʀɪꜰʏ", "fj:check", style="success")])
     return "\n".join(lines), {"inline_keyboard": rows}
 
 
 def render_oc_stats_text(stats: dict[str, int]) -> str:
     return (
-        "📊 <b>All Users Stats</b>\n"
+        "📊 <b>ᴀʟʟ ᴜꜱᴇʀꜱ ꜱᴛᴀᴛꜱ</b>\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
         "<blockquote>"
-        f"👥 <b>Total Users :</b> {stats['total_users']} (Blocked: {stats['blocked_users']})\n"
-        f"📢 <b>Active Channels :</b> {stats['total_channels']}\n"
-        f"🗳 <b>Total Polls :</b> {stats['total_polls']}\n"
-        f"   ├ 🟢 Live : {stats['live_polls']}\n"
-        f"   ├ ⏹ Stopped : {stats['ended_polls']}\n"
-        f"   └ 📝 Draft : {stats['draft_polls']}\n"
-        f"🔥 <b>Total Votes Cast :</b> {stats['total_votes']}"
+        f"👥 <b>ᴛᴏᴛᴀʟ ᴜꜱᴇʀꜱ :</b> {stats['total_users']} (ʙʟᴏᴄᴋᴇᴅ: {stats['blocked_users']})\n"
+        f"📢 <b>ᴀᴄᴛɪᴠᴇ ᴄʜᴀɴɴᴇʟꜱ :</b> {stats['total_channels']}\n"
+        f"🗳 <b>ᴛᴏᴛᴀʟ ᴘᴏʟʟꜱ :</b> {stats['total_polls']}\n"
+        f"   ├ 🟢 ʟɪᴠᴇ : {stats['live_polls']}\n"
+        f"   ├ ⏹ ꜱᴛᴏᴘᴘᴇᴅ : {stats['ended_polls']}\n"
+        f"   └ 📝 ᴅʀᴀꜰᴛ : {stats['draft_polls']}\n"
+        f"🔥 <b>ᴛᴏᴛᴀʟ ᴠᴏᴛᴇꜱ :</b> {stats['total_votes']}"
         "</blockquote>\n"
-        "<i>Sirf aapko (Owner) hi sabka data dikhta hai.</i>"
+        f"{promoted_line()}"
     )
 
 
 def render_oc_home_text(gcfg: dict[str, Any], stats: dict[str, int]) -> str:
-    fj_on = bool(gcfg.get("bot_fj_enabled", False))
-    fj_chat_id = gcfg.get("bot_fj_chat_id")
+    fj_on = bool(gcfg.get("bot_fj_enabled", False) and gcfg.get("bot_fj_chat_id"))
     fj_title = gcfg.get("bot_fj_title") or ""
     fj_user = gcfg.get("bot_fj_username") or ""
     fj_link = gcfg.get("bot_fj_link") or (f"https://t.me/{fj_user}" if fj_user else "")
+    fj_disp = f"{fj_title} ({gcfg.get('bot_fj_chat_id')})" if gcfg.get("bot_fj_chat_id") else "ɴᴏᴛ ꜱᴇᴛ"
 
-    chat_disp = (
-        f"{fj_title} ({fj_chat_id})"
-        if fj_chat_id
-        else "Not Set"
+    log_on = bool(gcfg.get("log_enabled", False) and gcfg.get("log_chat_id"))
+    log_disp = (
+        f"{gcfg.get('log_chat_title') or 'Log Group'} ({gcfg.get('log_chat_id')})"
+        if gcfg.get("log_chat_id")
+        else "ɴᴏᴛ ꜱᴇᴛ"
     )
-    status_disp = "🟢 ON" if (fj_on and fj_chat_id) else "🔴 OFF"
     return (
-        "👑 <b>Owner Control Panel</b>\n"
+        "👑 <b>ᴏᴡɴᴇʀ ᴄᴏɴᴛʀᴏʟ ᴘᴀɴᴇʟ</b>\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
         "<blockquote>"
-        f"👥 <b>Users :</b> {stats['total_users']}  •  "
-        f"📢 <b>Channels :</b> {stats['total_channels']}  •  "
-        f"🟢 <b>Live :</b> {stats['live_polls']}"
+        f"👥 <b>ᴜꜱᴇʀꜱ :</b> {stats['total_users']}  •  "
+        f"📢 <b>ᴄʜᴀɴɴᴇʟꜱ :</b> {stats['total_channels']}  •  "
+        f"🟢 <b>ʟɪᴠᴇ :</b> {stats['live_polls']}"
         "</blockquote>\n"
-        "<b>Bot Start Force Join</b>\n"
-        f"• Status : <b>{status_disp}</b>\n"
-        f"• Chat : <code>{html.escape(chat_disp)}</code>\n"
-        f"• Link : <code>{html.escape(fj_link or 'Not Set')}</code>"
+        f"🔒 <b>ꜰᴏʀᴄᴇ ᴊᴏɪɴ :</b> {'🟢 ᴏɴ' if fj_on else '🔴 ᴏꜰꜰ'}\n"
+        f"  ├ ᴄʜᴀᴛ : <code>{html.escape(fj_disp)}</code>\n"
+        f"  └ ʟɪɴᴋ : <code>{html.escape(fj_link or 'ɴᴏᴛ ꜱᴇᴛ')}</code>\n"
+        f"📋 <b>ʟᴏɢ ɢʀᴏᴜᴘ :</b> {'🟢 ᴏɴ' if log_on else '🔴 ᴏꜰꜰ'}\n"
+        f"  └ ᴄʜᴀᴛ : <code>{html.escape(log_disp)}</code>\n"
+        f"{promoted_line()}"
     )
 
 
-def render_oc_home_keyboard(fj_active: bool) -> dict[str, Any]:
-    toggle_label = "🔴 FJ: Turn OFF" if fj_active else "🟢 FJ: Turn ON"
+def render_oc_home_keyboard(fj_active: bool, log_active: bool) -> dict[str, Any]:
+    toggle_label = "🔴 ꜰᴊ: ᴛᴜʀɴ ᴏꜰꜰ" if fj_active else "🟢 ꜰᴊ: ᴛᴜʀɴ ᴏɴ"
+    log_label = "📋 ʟᴏɢ ɢʀᴏᴜᴘ (ᴏɴ)" if log_active else "📋 ʟᴏɢ ɢʀᴏᴜᴘ (ᴏꜰꜰ)"
     return {
         "inline_keyboard": [
-            [make_btn("📊  All Users Stats", "oc:stats", style="primary")],
-            [make_btn("📢  Broadcast", "oc:bc", style="success")],
+            [make_btn("📊  ᴀʟʟ ᴜꜱᴇʀꜱ ꜱᴛᴀᴛꜱ", "oc:stats", style="primary")],
             [
-                make_btn("🔒  Set FJ Chat", "ofj:chat", style="primary"),
-                make_btn("🔗  Set FJ Link", "ofj:link", style="primary"),
+                make_btn("📢  ʙʀᴏᴀᴅᴄᴀꜱᴛ", "oc:bc", style="success"),
+                make_btn(log_label, "oc:log", style="success" if log_active else "primary"),
+            ],
+            [
+                make_btn("🔒  ꜱᴇᴛ ꜰᴊ ᴄʜᴀᴛ", "ofj:chat", style="primary"),
+                make_btn("🔗  ꜱᴇᴛ ꜰᴊ ʟɪɴᴋ", "ofj:link", style="primary"),
             ],
             [
                 make_btn(toggle_label, "ofj:toggle", style="danger" if fj_active else "success"),
-                make_btn("🗑  Clear FJ", "ofj:clear", style="danger"),
+                make_btn("🗑  ᴄʟᴇᴀʀ ꜰᴊ", "ofj:clear", style="danger"),
             ],
-            [make_btn("⬅️  Back to Panel", "m:home", style="primary")],
+            [make_btn("⬅️  ʙᴀᴄᴋ ᴛᴏ ᴘᴀɴᴇʟ", "m:home", style="primary")],
         ]
     }
+
+
+def render_oc_log_text(gcfg: dict[str, Any]) -> str:
+    log_cid = gcfg.get("log_chat_id")
+    log_on = bool(gcfg.get("log_enabled", False) and log_cid)
+    log_title = gcfg.get("log_chat_title") or "ɴᴏᴛ ꜱᴇᴛ"
+    log_user = f"@{gcfg['log_chat_username']}" if gcfg.get("log_chat_username") else "Private"
+    return (
+        "📋 <b>ʟᴏɢ ɢʀᴏᴜᴘ ꜱᴇᴛᴛɪɴɢꜱ</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        "<blockquote>"
+        f"• ꜱᴛᴀᴛᴜꜱ : <b>{'🟢 ᴏɴ' if log_on else '🔴 ᴏꜰꜰ'}</b>\n"
+        f"• ɢʀᴏᴜᴘ : <b>{html.escape(log_title)}</b>\n"
+        f"• ɪᴅ : <code>{log_cid or 'ɴᴏᴛ ꜱᴇᴛ'}</code>\n"
+        f"• ᴛʏᴘᴇ : {html.escape(log_user)}"
+        "</blockquote>\n"
+        "<i>ʏᴀʜᴀɴ ɴᴇᴡ ꜱᴛᴀʀᴛ, ᴀᴅᴍɪɴ ᴀᴅᴅ/ʀᴇᴍᴏᴠᴇ, ᴀᴜʀ ꜱᴀʀᴇ ɢɪᴠᴇᴀᴡᴀʏ ʟᴏɢꜱ ᴀᴀʏᴇɴɢᴇ.</i>\n"
+        f"{promoted_line()}"
+    )
+
+
+def render_oc_log_keyboard(log_active: bool) -> dict[str, Any]:
+    return {
+        "inline_keyboard": [
+            [make_btn("➕  ꜱᴇᴛ ʟᴏɢ ɢʀᴏᴜᴘ ɪᴅ", "olg:set", style="success")],
+            [
+                make_btn("🔴 ᴛᴜʀɴ ᴏꜰꜰ" if log_active else "🟢 ᴛᴜʀɴ ᴏɴ", "olg:toggle", style="danger" if log_active else "success"),
+                make_btn("🔔 ꜱᴇɴᴅ ᴛᴇꜱᴛ", "olg:test", style="primary"),
+            ],
+            [make_btn("🗑  ᴄʟᴇᴀʀ ʟᴏɢ ɢʀᴏᴜᴘ", "olg:clear", style="danger")],
+            [make_btn("⬅️  ᴏᴡɴᴇʀ ᴄᴏɴᴛʀᴏʟ", "oc:home", style="primary")],
+        ]
+    }
+
+
+def render_bc_progress_text(
+    target: str,
+    done: int,
+    total: int,
+    u_ok: int,
+    u_blk: int,
+    u_fail: int,
+    c_ok: int,
+    c_dead: int,
+    c_fail: int,
+    failed_channels: list[dict[str, Any]],
+    cancelled: bool = False,
+    finished: bool = False,
+) -> str:
+    if finished:
+        head = "🛑 <b>ʙʀᴏᴀᴅᴄᴀꜱᴛ ᴄᴀɴᴄᴇʟʟᴇᴅ</b>" if cancelled else "✅ <b>ʙʀᴏᴀᴅᴄᴀꜱᴛ ᴄᴏᴍᴘʟᴇᴛᴇ</b>"
+    else:
+        head = "⏳ <b>ʟɪᴠᴇ ʙʀᴏᴀᴅᴄᴀꜱᴛ ᴄʜᴀʟ ʀᴀʜᴀ ʜᴀɪ...</b>"
+
+    pct = int((done / total) * 100) if total > 0 else 100
+    lines = [
+        head,
+        "━━━━━━━━━━━━━━━━━━━━━━",
+        f"<blockquote>📊 <b>ᴘʀᴏɢʀᴇꜱꜱ :</b> {done}/{total} ({pct}%)</blockquote>",
+    ]
+    if target in ("users", "both"):
+        lines.append(f"👥 <b>ᴜꜱᴇʀꜱ :</b> ✅ {u_ok}  •  🚫 {u_blk}  •  ❌ {u_fail}")
+    if target in ("channels", "both"):
+        lines.append(f"📢 <b>ᴄʜᴀɴɴᴇʟꜱ :</b> ✅ {c_ok}  •  💀 {c_dead}  •  ❌ {c_fail}")
+
+    if failed_channels:
+        limit = 10 if finished else 6
+        lines.append(f"\n<b>❌ ꜰᴀɪʟᴇᴅ ᴄʜᴀɴɴᴇʟꜱ ({len(failed_channels)}):</b>")
+        shown = failed_channels[-limit:] if not finished else failed_channels[:limit]
+        for fc in shown:
+            icon = "💀" if fc.get("dead") else "❌"
+            lines.append(
+                f"  {icon} <b>{html.escape(fc['title'][:22])}</b> "
+                f"(<code>{html.escape(fc['ref'])}</code>) — <i>{html.escape(fc['reason'])}</i>"
+            )
+        if len(failed_channels) > limit:
+            lines.append(f"  <i>+{len(failed_channels) - limit} ᴀᴜʀ ꜰᴀɪʟᴇᴅ...</i>")
+
+    lines.append(f"\n{promoted_line()}")
+    out = "\n".join(lines)
+    return out[:3900] + "..." if len(out) > 3900 else out
