@@ -214,13 +214,13 @@ def render_owner_keyboard(is_owner_user: bool = False) -> dict[str, Any]:
     rows = [
         [make_btn("➕  ᴀᴅᴅ ɴᴇᴡ ᴘᴏʟʟ", "m:new", style="success")],
         [make_btn("👤  ᴀᴅᴅ / ᴇᴅɪᴛ ɴᴀᴀᴍ", "m:addc", style="success")],
-        [make_btn("🚀  ꜱᴇɴᴅ ᴘᴏꜱᴛ ᴛᴏ ᴄʜᴀɴɴᴇʟ", "m:send", style="success")],
+        [make_btn("🚀  ꜱᴇɴᴅ ᴘᴏꜱᴛ ᴛᴏ ᴄʜᴀɴɴᴇʟ / ɢʀᴏᴜᴘ", "m:send", style="success")],
         [
             make_btn("⏹  ꜱᴛᴏᴘ ᴠᴏᴛᴇ", "m:stop", style="danger"),
             make_btn("🗑  ᴅᴇʟᴇᴛᴇ ᴘᴏꜱᴛ", "m:delpost", style="danger"),
         ],
         [
-            make_btn("📢  ᴀᴅᴅ ᴄʜᴀᴛ ɪᴅ", "m:chats", style="primary"),
+            make_btn("📢  ᴀᴅᴅ ᴄʜᴀɴɴᴇʟ / ɢʀᴏᴜᴘ", "m:chats", style="primary"),
             make_btn("😀  ʙᴜᴛᴛᴏɴ ᴇᴍᴏᴊɪ", "m:emoji", style="primary"),
         ],
         [make_btn("📊  ʟɪᴠᴇ ᴠᴏᴛᴇꜱ", "m:live", style="primary")],
@@ -242,18 +242,19 @@ def render_fj_prompt(title: str, link: str, extra_note: str = "") -> tuple[str, 
     lines.append(promoted_line())
     rows: list[list[dict[str, Any]]] = []
     if link:
-        rows.append([make_btn("🔗  ᴊᴏɪɴ ᴄʜᴀɴɴᴇʟ", url=link, style="primary")])
+        rows.append([make_btn("🔗  ᴊᴏɪɴ ɴᴏᴡ", url=link, style="primary")])
     rows.append([make_btn("✅  ᴊᴏɪɴᴇᴅ / ᴠᴇʀɪꜰʏ", "fj:check", style="success")])
     return "\n".join(lines), {"inline_keyboard": rows}
 
 
 def render_oc_stats_text(stats: dict[str, int]) -> str:
     return (
-        "📊 <b>ᴀʟʟ ᴜꜱᴇʀꜱ ꜱᴛᴀᴛꜱ</b>\n"
+        "📊 <b>ᴀʟʟ ᴜꜱᴇʀꜱ & ᴀᴅᴍɪɴ ꜱᴛᴀᴛꜱ</b>\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
         "<blockquote>"
         f"👥 <b>ᴛᴏᴛᴀʟ ᴜꜱᴇʀꜱ :</b> {stats['total_users']} (ʙʟᴏᴄᴋᴇᴅ: {stats['blocked_users']})\n"
-        f"📢 <b>ᴀᴄᴛɪᴠᴇ ᴄʜᴀɴɴᴇʟꜱ :</b> {stats['total_channels']}\n"
+        f"📢 <b>ʙᴏᴛ ᴀᴅᴍɪɴ ᴄʜᴀɴɴᴇʟꜱ :</b> {stats['total_channels']}\n"
+        f"🏘 <b>ʙᴏᴛ ᴀᴅᴍɪɴ ɢʀᴏᴜᴘꜱ :</b> {stats['total_groups']}\n"
         f"🗳 <b>ᴛᴏᴛᴀʟ ᴘᴏʟʟꜱ :</b> {stats['total_polls']}\n"
         f"   ├ 🟢 ʟɪᴠᴇ : {stats['live_polls']}\n"
         f"   ├ ⏹ ꜱᴛᴏᴘᴘᴇᴅ : {stats['ended_polls']}\n"
@@ -281,9 +282,8 @@ def render_oc_home_text(gcfg: dict[str, Any], stats: dict[str, int]) -> str:
         "👑 <b>ᴏᴡɴᴇʀ ᴄᴏɴᴛʀᴏʟ ᴘᴀɴᴇʟ</b>\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
         "<blockquote>"
-        f"👥 <b>ᴜꜱᴇʀꜱ :</b> {stats['total_users']}  •  "
-        f"📢 <b>ᴄʜᴀɴɴᴇʟꜱ :</b> {stats['total_channels']}  •  "
-        f"🟢 <b>ʟɪᴠᴇ :</b> {stats['live_polls']}"
+        f"👥 <b>ᴜꜱᴇʀꜱ :</b> {stats['total_users']}  •  🟢 <b>ʟɪᴠᴇ ᴘᴏʟʟꜱ :</b> {stats['live_polls']}\n"
+        f"📢 <b>ᴄʜᴀɴɴᴇʟꜱ :</b> {stats['total_channels']}  •  🏘 <b>ɢʀᴏᴜᴘꜱ :</b> {stats['total_groups']}"
         "</blockquote>\n"
         f"🔒 <b>ꜰᴏʀᴄᴇ ᴊᴏɪɴ :</b> {'🟢 ᴏɴ' if fj_on else '🔴 ᴏꜰꜰ'}\n"
         f"  ├ ᴄʜᴀᴛ : <code>{html.escape(fj_disp)}</code>\n"
@@ -299,7 +299,7 @@ def render_oc_home_keyboard(fj_active: bool, log_active: bool) -> dict[str, Any]
     log_label = "📋 ʟᴏɢ ɢʀᴏᴜᴘ (ᴏɴ)" if log_active else "📋 ʟᴏɢ ɢʀᴏᴜᴘ (ᴏꜰꜰ)"
     return {
         "inline_keyboard": [
-            [make_btn("📊  ᴀʟʟ ᴜꜱᴇʀꜱ ꜱᴛᴀᴛꜱ", "oc:stats", style="primary")],
+            [make_btn("📊  ᴀʟʟ ᴜꜱᴇʀꜱ & ᴀᴅᴍɪɴ ꜱᴛᴀᴛꜱ", "oc:stats", style="primary")],
             [
                 make_btn("📢  ʙʀᴏᴀᴅᴄᴀꜱᴛ", "oc:bc", style="success"),
                 make_btn(log_label, "oc:log", style="success" if log_active else "primary"),
@@ -360,14 +360,24 @@ def render_bc_progress_text(
     c_ok: int,
     c_dead: int,
     c_fail: int,
-    failed_channels: list[dict[str, Any]],
+    g_ok: int,
+    g_dead: int,
+    g_fail: int,
+    failed_chats: list[dict[str, Any]],
     cancelled: bool = False,
     finished: bool = False,
 ) -> str:
+    label_map = {
+        "users": "ᴜꜱᴇʀꜱ ʙʀᴏᴀᴅᴄᴀꜱᴛ",
+        "channels": "ᴄʜᴀɴɴᴇʟꜱ ʙʀᴏᴀᴅᴄᴀꜱᴛ",
+        "groups": "ɢʀᴏᴜᴘꜱ ʙʀᴏᴀᴅᴄᴀꜱᴛ",
+        "all": "ʙʀᴏᴀᴅᴄᴀꜱᴛ (ᴀʟʟ)",
+    }
+    tlabel = label_map.get(target, "ʙʀᴏᴀᴅᴄᴀꜱᴛ")
     if finished:
-        head = "🛑 <b>ʙʀᴏᴀᴅᴄᴀꜱᴛ ᴄᴀɴᴄᴇʟʟᴇᴅ</b>" if cancelled else "✅ <b>ʙʀᴏᴀᴅᴄᴀꜱᴛ ᴄᴏᴍᴘʟᴇᴛᴇ</b>"
+        head = f"🛑 <b>{tlabel} ᴄᴀɴᴄᴇʟʟᴇᴅ</b>" if cancelled else f"✅ <b>{tlabel} ᴄᴏᴍᴘʟᴇᴛᴇ</b>"
     else:
-        head = "⏳ <b>ʟɪᴠᴇ ʙʀᴏᴀᴅᴄᴀꜱᴛ ᴄʜᴀʟ ʀᴀʜᴀ ʜᴀɪ...</b>"
+        head = f"⏳ <b>ʟɪᴠᴇ {tlabel}...</b>"
 
     pct = int((done / total) * 100) if total > 0 else 100
     lines = [
@@ -375,23 +385,26 @@ def render_bc_progress_text(
         "━━━━━━━━━━━━━━━━━━━━━━",
         f"<blockquote>📊 <b>ᴘʀᴏɢʀᴇꜱꜱ :</b> {done}/{total} ({pct}%)</blockquote>",
     ]
-    if target in ("users", "both"):
+    if target in ("users", "all"):
         lines.append(f"👥 <b>ᴜꜱᴇʀꜱ :</b> ✅ {u_ok}  •  🚫 {u_blk}  •  ❌ {u_fail}")
-    if target in ("channels", "both"):
+    if target in ("channels", "all"):
         lines.append(f"📢 <b>ᴄʜᴀɴɴᴇʟꜱ :</b> ✅ {c_ok}  •  💀 {c_dead}  •  ❌ {c_fail}")
+    if target in ("groups", "all"):
+        lines.append(f"🏘 <b>ɢʀᴏᴜᴘꜱ :</b> ✅ {g_ok}  •  💀 {g_dead}  •  ❌ {g_fail}")
 
-    if failed_channels:
+    if failed_chats and target != "users":
         limit = 10 if finished else 6
-        lines.append(f"\n<b>❌ ꜰᴀɪʟᴇᴅ ᴄʜᴀɴɴᴇʟꜱ ({len(failed_channels)}):</b>")
-        shown = failed_channels[-limit:] if not finished else failed_channels[:limit]
+        lines.append(f"\n<b>❌ ꜰᴀɪʟᴇᴅ ({len(failed_chats)}):</b>")
+        shown = failed_chats[-limit:] if not finished else failed_chats[:limit]
         for fc in shown:
-            icon = "💀" if fc.get("dead") else "❌"
+            k_icon = "🏘" if fc.get("kind") == "group" else "📢"
+            s_icon = "💀" if fc.get("dead") else "❌"
             lines.append(
-                f"  {icon} <b>{html.escape(fc['title'][:22])}</b> "
+                f"  {s_icon}{k_icon} <b>{html.escape(fc['title'][:22])}</b> "
                 f"(<code>{html.escape(fc['ref'])}</code>) — <i>{html.escape(fc['reason'])}</i>"
             )
-        if len(failed_channels) > limit:
-            lines.append(f"  <i>+{len(failed_channels) - limit} ᴀᴜʀ ꜰᴀɪʟᴇᴅ...</i>")
+        if len(failed_chats) > limit:
+            lines.append(f"  <i>+{len(failed_chats) - limit} ᴀᴜʀ ꜰᴀɪʟᴇᴅ...</i>")
 
     lines.append(f"\n{promoted_line()}")
     out = "\n".join(lines)

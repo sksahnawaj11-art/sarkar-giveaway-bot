@@ -120,6 +120,8 @@ async def _copy_message(chat_id: int, from_chat_id: int, message_id: int) -> dic
 def _friendly_err(res: dict[str, Any]) -> tuple[str, bool]:
     raw = str(res.get("description", "Unknown error"))
     low = raw.lower()
+    if "upgraded to a supergroup" in low:
+        return "Group upgraded to supergroup", True
     if "bot was kicked" in low or "chat not found" in low or "not a member" in low or "deactivated" in low:
         return ("Bot kicked/removed" if "kicked" in low else "Chat not found/left"), True
     if "not enough rights" in low or "need administrator" in low or "chat_write_forbidden" in low or "no rights" in low:
@@ -210,7 +212,7 @@ async def ensure_bot_join(
     fj_user = gcfg.get("bot_fj_username") or ""
     fj_link = gcfg.get("bot_fj_link") or (f"https://t.me/{fj_user}" if fj_user else "")
     extra = "ᴍᴇᴍʙᴇʀꜱʜɪᴘ ᴠᴇʀɪꜰʏ ɴᴀʜɪ ʜᴏ ᴘᴀʏɪ. ᴛʜᴏᴅɪ ᴅᴇʀ ʙᴀᴀᴅ ᴠᴇʀɪꜰʏ ᴅᴀʙᴀᴏ." if member_ok is None else ""
-    alert_txt = "Could not verify join. Try again." if member_ok is None else "Pehle channel join karo, phir Verify dabao!"
+    alert_txt = "Could not verify join. Try again." if member_ok is None else "Pehle join karo, phir Verify dabao!"
 
     text, kb = render_fj_prompt(fj_title, fj_link, extra)
     if cq_id:
@@ -336,9 +338,10 @@ async def show_oc_stats(chat_id: int, edit_msg_id: int | None = None) -> None:
     text = render_oc_stats_text(stats)
     kb = {
         "inline_keyboard": [
+            [make_btn(f"👥 ᴜꜱᴇʀꜱ ʟɪꜱᴛ ({stats['total_users']})", "oc:users:0", style="primary")],
             [
-                make_btn(f"👥 ᴜꜱᴇʀꜱ ({stats['total_users']})", "oc:users:0", style="primary"),
-                make_btn(f"📢 ᴄʜᴀɴɴᴇʟꜱ ({stats['total_channels']})", "oc:chans:0", style="primary"),
+                make_btn(f"📢 ᴄʜᴀɴɴᴇʟꜱ ({stats['total_channels']})", "oc:chans:0", style="success"),
+                make_btn(f"🏘 ɢʀᴏᴜᴘꜱ ({stats['total_groups']})", "oc:groups:0", style="primary"),
             ],
             [make_btn("🔄 ʀᴇꜰʀᴇꜱʜ", "oc:stats", style="success")],
             [make_btn("⬅️ ᴏᴡɴᴇʀ ᴄᴏɴᴛʀᴏʟ", "oc:home", style="primary")],
@@ -366,8 +369,7 @@ async def show_oc_users(chat_id: int, page: int, edit_msg_id: int) -> None:
     if not chunk:
         lines.append("ᴀʙʜɪ ᴋᴏɪ ᴜꜱᴇʀ ɴᴀʜɪ ʜᴀɪ.")
     for u in chunk:
-        uname = f"@{u['username']}" if u.get("username") else str(u["user_id"])
-        label = f"{u['first_name'][:16]} ({uname[:12]}) • Ch:{u['channels']} P:{u['polls']}"
+        label = f"{u['first_name'][:14]} • Ch:{u['channels']} Gr:{u['groups']} P:{u['polls']}"
         rows.append([make_btn(label[:58], f"oc:u:{u['user_id']}:0", style="primary")])
 
     nav: list[dict[str, Any]] = []
@@ -385,6 +387,8 @@ async def show_oc_user_detail(chat_id: int, target_uid: int, page: int, edit_msg
     u = await db.get_user(target_uid)
     chats = await db.get_user_all_chats(target_uid)
     polls = await db.list_polls(target_uid)
+    ch_n = sum(1 for c in chats if c.get("chat_type") == "channel")
+    gr_n = sum(1 for c in chats if c.get("chat_type") in ("group", "supergroup"))
 
     name = html.escape((u or {}).get("first_name") or f"User {target_uid}")
     uname = f"@{(u or {}).get('username')}" if (u or {}).get("username") else "None"
@@ -398,16 +402,17 @@ async def show_oc_user_detail(chat_id: int, target_uid: int, page: int, edit_msg
         f"• ɪᴅ : <code>{target_uid}</code>\n"
         f"• ᴜꜱᴇʀɴᴀᴍᴇ : {html.escape(uname)}\n"
         f"• ᴊᴏɪɴᴇᴅ : {joined}  •  ʙʟᴏᴄᴋᴇᴅ : {blocked}\n"
-        f"• ᴄʜᴀɴɴᴇʟꜱ : <b>{len(chats)}</b>  •  ᴘᴏʟʟꜱ : <b>{len(polls)}</b>"
+        f"• 📢 {ch_n}  •  🏘 {gr_n}  •  🗳 {len(polls)}"
         "</blockquote>",
     ]
     if chats:
-        lines.append("\n<b>📢 ᴄʜᴀɴɴᴇʟꜱ :</b>")
+        lines.append("\n<b>📢 / 🏘 ᴄʜᴀᴛꜱ :</b>")
         for ch in chats[:10]:
+            k_icon = "🏘" if ch.get("chat_type") in ("group", "supergroup") else "📢"
             c_uname = f"@{ch['username']}" if ch.get("username") else str(ch["chat_id"])
-            lines.append(f"  • {html.escape(ch['title'][:28])} — <code>{html.escape(c_uname)}</code>")
+            lines.append(f"  {k_icon} {html.escape(ch['title'][:26])} — <code>{html.escape(c_uname)}</code>")
         if len(chats) > 10:
-            lines.append(f"  <i>+{len(chats) - 10} ᴀᴜʀ ᴄʜᴀɴɴᴇʟꜱ</i>")
+            lines.append(f"  <i>+{len(chats) - 10} ᴀᴜʀ ᴄʜᴀᴛꜱ</i>")
 
     per_page = 6
     max_page = max(0, (len(polls) - 1) // per_page) if polls else 0
@@ -434,19 +439,19 @@ async def show_oc_user_detail(chat_id: int, target_uid: int, page: int, edit_msg
     await _edit_html(chat_id, edit_msg_id, "\n".join(lines)[:3950], {"inline_keyboard": rows})
 
 
-async def show_oc_channels(chat_id: int, page: int, edit_msg_id: int) -> None:
-    recs = await db.get_all_channel_records()
+async def show_oc_chats(chat_id: int, chat_kind: str, page: int, edit_msg_id: int) -> None:
+    recs = await db.get_all_channel_records(chat_kind=chat_kind)
     per_page = 10
     max_page = max(0, (len(recs) - 1) // per_page) if recs else 0
     page = max(0, min(page, max_page))
     chunk = recs[page * per_page : (page + 1) * per_page]
 
-    lines = [
-        f"📢 <b>ᴀʟʟ ᴄʜᴀɴɴᴇʟꜱ ({len(recs)})</b> — ᴘᴀɢᴇ {page + 1}/{max_page + 1}",
-        "━━━━━━━━━━━━━━━━━━━━━━",
-    ]
+    is_grp = chat_kind == "group"
+    head = f"🏘 <b>ᴀʟʟ ɢʀᴏᴜᴘꜱ ({len(recs)})</b>" if is_grp else f"📢 <b>ᴀʟʟ ᴄʜᴀɴɴᴇʟꜱ ({len(recs)})</b>"
+    cb_pfx = "oc:groups" if is_grp else "oc:chans"
+    lines = [f"{head} — ᴘᴀɢᴇ {page + 1}/{max_page + 1}", "━━━━━━━━━━━━━━━━━━━━━━"]
     if not chunk:
-        lines.append("ᴀʙʜɪ ᴋᴏɪ ᴀᴄᴛɪᴠᴇ ᴄʜᴀɴɴᴇʟ ɴᴀʜɪ ᴍɪʟᴀ.")
+        lines.append("ᴀʙʜɪ ᴋᴏɪ ᴀᴄᴛɪᴠᴇ ɢʀᴏᴜᴘ ɴᴀʜɪ ᴍɪʟᴀ." if is_grp else "ᴀʙʜɪ ᴋᴏɪ ᴀᴄᴛɪᴠᴇ ᴄʜᴀɴɴᴇʟ ɴᴀʜɪ ᴍɪʟᴀ.")
     for r in chunk:
         ref = f"@{r['username']}" if r.get("username") else f"<code>{r['chat_id']}</code>"
         if r.get("added_by"):
@@ -459,15 +464,15 @@ async def show_oc_channels(chat_id: int, page: int, edit_msg_id: int) -> None:
             by_txt = "unknown"
         lines.append(
             f"• <b>{html.escape(r['title'][:28])}</b> ({ref})\n"
-            f"  └ ᴛʏᴘᴇ: {html.escape(r['chat_type'])} • ʙʏ: {by_txt}"
+            f"  └ ꜱᴛᴀᴛᴜꜱ: {html.escape(r['status'])} • ʙʏ: {by_txt}"
         )
 
     rows: list[list[dict[str, Any]]] = []
     nav: list[dict[str, Any]] = []
     if page > 0:
-        nav.append(make_btn("⬅️ ᴘʀᴇᴠ", f"oc:chans:{page - 1}"))
+        nav.append(make_btn("⬅️ ᴘʀᴇᴠ", f"{cb_pfx}:{page - 1}"))
     if page < max_page:
-        nav.append(make_btn("ɴᴇxᴛ ➡️", f"oc:chans:{page + 1}"))
+        nav.append(make_btn("ɴᴇxᴛ ➡️", f"{cb_pfx}:{page + 1}"))
     if nav:
         rows.append(nav)
     rows.append([make_btn("⬅️ ꜱᴛᴀᴛꜱ", "oc:stats", style="primary")])
@@ -479,7 +484,7 @@ async def show_bc_failed(chat_id: int, page: int, edit_msg_id: int) -> None:
         await _edit_html(
             chat_id,
             edit_msg_id,
-            "✅ <b>ᴋᴏɪ ꜰᴀɪʟᴇᴅ ᴄʜᴀɴɴᴇʟ ɴᴀʜɪ ʜᴀɪ!</b>",
+            "✅ <b>ᴋᴏɪ ꜰᴀɪʟᴇᴅ ᴄʜᴀɴɴᴇʟ / ɢʀᴏᴜᴘ ɴᴀʜɪ ʜᴀɪ!</b>",
             {"inline_keyboard": [[make_btn("⬅️ ᴏᴡɴᴇʀ ᴄᴏɴᴛʀᴏʟ", "oc:home", style="primary")]]},
         )
         return
@@ -488,13 +493,14 @@ async def show_bc_failed(chat_id: int, page: int, edit_msg_id: int) -> None:
     page = max(0, min(page, max_page))
     chunk = _last_bc_failed[page * per_page : (page + 1) * per_page]
     lines = [
-        f"❌ <b>ꜰᴀɪʟᴇᴅ ᴄʜᴀɴɴᴇʟꜱ ({len(_last_bc_failed)})</b> — ᴘᴀɢᴇ {page + 1}/{max_page + 1}",
+        f"❌ <b>ꜰᴀɪʟᴇᴅ ᴄʜᴀᴛꜱ ({len(_last_bc_failed)})</b> — ᴘᴀɢᴇ {page + 1}/{max_page + 1}",
         "━━━━━━━━━━━━━━━━━━━━━━",
     ]
     for fc in chunk:
-        icon = "💀" if fc.get("dead") else "❌"
+        k_icon = "🏘" if fc.get("kind") == "group" else "📢"
+        s_icon = "💀" if fc.get("dead") else "❌"
         lines.append(
-            f"{icon} <b>{html.escape(fc['title'][:26])}</b> (<code>{html.escape(fc['ref'])}</code>)\n"
+            f"{s_icon}{k_icon} <b>{html.escape(fc['title'][:26])}</b> (<code>{html.escape(fc['ref'])}</code>)\n"
             f"   └ <i>{html.escape(fc['reason'])}</i>"
         )
     rows: list[list[dict[str, Any]]] = []
@@ -624,16 +630,18 @@ async def _run_broadcast(
     _last_bc_failed = []
     u_ok = u_fail = u_blocked = 0
     c_ok = c_fail = c_dead = 0
-    failed_channels: list[dict[str, Any]] = []
+    g_ok = g_fail = g_dead = 0
+    failed_chats: list[dict[str, Any]] = []
     cancelled = False
     last_edit = 0.0
 
     try:
         gcfg = await db.get_global()
         exclude_cid = gcfg.get("log_chat_id")
-        user_ids = await db.get_broadcast_user_ids() if target in ("users", "both") else []
-        chan_recs = await db.get_all_broadcast_channels(exclude_cid) if target in ("channels", "both") else []
-        total = len(user_ids) + len(chan_recs)
+        user_ids = await db.get_broadcast_user_ids() if target in ("users", "all") else []
+        chan_recs = await db.get_all_broadcast_channels(exclude_cid, "channel") if target in ("channels", "all") else []
+        group_recs = await db.get_all_broadcast_channels(exclude_cid, "group") if target in ("groups", "all") else []
+        total = len(user_ids) + len(chan_recs) + len(group_recs)
         done = 0
 
         async def push_live(force: bool = False) -> None:
@@ -643,7 +651,11 @@ async def _run_broadcast(
                 return
             last_edit = now
             txt = render_bc_progress_text(
-                target, done, total, u_ok, u_blocked, u_fail, c_ok, c_dead, c_fail, failed_channels, False, False
+                target, done, total,
+                u_ok, u_blocked, u_fail,
+                c_ok, c_dead, c_fail,
+                g_ok, g_dead, g_fail,
+                failed_chats, False, False,
             )
             kb = {"inline_keyboard": [[make_btn("🛑 ꜱᴛᴏᴘ ʙʀᴏᴀᴅᴄᴀꜱᴛ", "oc:bccancel", style="danger")]]}
             await _edit_html(notify_chat_id, status_msg_id, txt, kb)
@@ -668,39 +680,56 @@ async def _run_broadcast(
             await push_live(force=False)
             await asyncio.sleep(0.06)
 
-        if not cancelled:
-            for ch in chan_recs:
+        for kind, recs in (("channel", chan_recs), ("group", group_recs)):
+            if cancelled:
+                break
+            for ch in recs:
                 if _broadcast_cancel:
                     cancelled = True
                     break
                 cid = int(ch["chat_id"])
                 res = await _send_copy_with_retry(cid, from_chat_id, src_msg_id)
                 if res.get("ok"):
-                    c_ok += 1
+                    if kind == "channel":
+                        c_ok += 1
+                    else:
+                        g_ok += 1
                 else:
                     reason, is_dead = _friendly_err(res)
                     ref = f"@{ch['username']}" if ch.get("username") else str(cid)
-                    failed_channels.append({"title": ch.get("title") or str(cid), "ref": ref, "reason": reason, "dead": is_dead})
+                    failed_chats.append({
+                        "title": ch.get("title") or str(cid),
+                        "ref": ref,
+                        "reason": reason,
+                        "dead": is_dead,
+                        "kind": kind,
+                    })
                     if is_dead:
-                        c_dead += 1
                         await db.mark_bot_chat_status(cid, "left")
+                        if kind == "channel":
+                            c_dead += 1
+                        else:
+                            g_dead += 1
                     else:
-                        c_fail += 1
-                    done += 1
-                    await push_live(force=False)
-                    await asyncio.sleep(0.08)
-                    continue
+                        if kind == "channel":
+                            c_fail += 1
+                        else:
+                            g_fail += 1
                 done += 1
                 await push_live(force=False)
                 await asyncio.sleep(0.08)
 
-        _last_bc_failed = list(failed_channels)
+        _last_bc_failed = list(failed_chats)
         final_txt = render_bc_progress_text(
-            target, done, total, u_ok, u_blocked, u_fail, c_ok, c_dead, c_fail, failed_channels, cancelled, True
+            target, done, total,
+            u_ok, u_blocked, u_fail,
+            c_ok, c_dead, c_fail,
+            g_ok, g_dead, g_fail,
+            failed_chats, cancelled, True,
         )
         rows: list[list[dict[str, Any]]] = []
-        if failed_channels:
-            rows.append([make_btn(f"❌ ᴠɪᴇᴡ ꜰᴀɪʟᴇᴅ ({len(failed_channels)})", "oc:bcfailed:0", style="danger")])
+        if failed_chats and target != "users":
+            rows.append([make_btn(f"❌ ᴠɪᴇᴡ ꜰᴀɪʟᴇᴅ ({len(failed_chats)})", "oc:bcfailed:0", style="danger")])
         rows.append([make_btn("⬅️ ᴏᴡɴᴇʀ ᴄᴏɴᴛʀᴏʟ", "oc:home", style="primary")])
         await _edit_html(notify_chat_id, status_msg_id, final_txt, {"inline_keyboard": rows})
     except Exception:
@@ -713,10 +742,13 @@ async def _run_broadcast(
 
 def _extract_chat_ref(msg: dict[str, Any]) -> int | str | None:
     origin = msg.get("forward_origin")
-    if isinstance(origin, dict) and origin.get("type") == "channel":
-        chat = origin.get("chat")
-        if chat and "id" in chat:
-            return int(chat["id"])
+    if isinstance(origin, dict):
+        if origin.get("type") == "channel" and isinstance(origin.get("chat"), dict):
+            if "id" in origin["chat"]:
+                return int(origin["chat"]["id"])
+        if origin.get("type") == "chat" and isinstance(origin.get("sender_chat"), dict):
+            if "id" in origin["sender_chat"]:
+                return int(origin["sender_chat"]["id"])
     fchat = msg.get("forward_from_chat")
     if isinstance(fchat, dict) and "id" in fchat:
         return int(fchat["id"])
@@ -821,7 +853,7 @@ async def handle_message(msg: dict[str, Any]) -> None:
             return
         info = await tg.get_chat(ref)
         if not info:
-            await _send_html(chat_id, "❌ Chat nahi mila. Bot ko us channel mein Admin/Member banao.")
+            await _send_html(chat_id, "❌ Chat nahi mila. Bot ko us channel/group mein Admin/Member banao.")
             return
         cid = int(info["id"])
         bm = await tg.get_chat_member(cid, BOT_ID)
@@ -884,27 +916,27 @@ async def handle_message(msg: dict[str, Any]) -> None:
         return
 
     if action == "bc_compose" and is_owner(user_id):
-        target = (st.get("data") or {}).get("target", "both")
+        target = (st.get("data") or {}).get("target", "users")
         src_mid = int(msg["message_id"])
         await db.set_state(user_id, "bc_confirm", {"target": target, "from_chat_id": chat_id, "message_id": src_mid})
         gcfg = await db.get_global()
-        u_cnt = len(await db.get_broadcast_user_ids()) if target in ("users", "both") else 0
-        c_cnt = len(await db.get_all_broadcast_channels(gcfg.get("log_chat_id"))) if target in ("channels", "both") else 0
-        label = {"users": "All Users", "channels": "All Channels", "both": "Users + Channels"}.get(target, target)
+        ex_cid = gcfg.get("log_chat_id")
+        lines = ["📢 <b>ʙʀᴏᴀᴅᴄᴀꜱᴛ ʀᴇᴀᴅʏ</b>", "━━━━━━━━━━━━━━━━━━━━━━"]
+        detail = []
+        if target in ("users", "all"):
+            detail.append(f"👥 ᴜꜱᴇʀꜱ : <b>{len(await db.get_broadcast_user_ids())}</b>")
+        if target in ("channels", "all"):
+            detail.append(f"📢 ᴄʜᴀɴɴᴇʟꜱ : <b>{len(await db.get_all_broadcast_channels(ex_cid, 'channel'))}</b>")
+        if target in ("groups", "all"):
+            detail.append(f"🏘 ɢʀᴏᴜᴘꜱ : <b>{len(await db.get_all_broadcast_channels(ex_cid, 'group'))}</b>")
+        lines.append("<blockquote>" + "\n".join(detail) + "</blockquote>")
+        lines.append("ᴜᴘᴀʀ ᴡᴀʟᴀ ᴍᴇꜱꜱᴀɢᴇ ʙʜᴇᴊ ᴅᴇɪɴ?")
         kb = {
             "inline_keyboard": [
                 [make_btn("✅ ᴄᴏɴꜰɪʀᴍ & ꜱᴇɴᴅ", "bc:send", style="success"), make_btn("❌ ᴄᴀɴᴄᴇʟ", "bc:cancel", style="danger")]
             ]
         }
-        await _send_html(
-            chat_id,
-            f"📢 <b>ʙʀᴏᴀᴅᴄᴀꜱᴛ ʀᴇᴀᴅʏ</b>\n"
-            f"━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"<blockquote>• ᴛᴀʀɢᴇᴛ : <b>{label}</b>\n"
-            f"• ᴜꜱᴇʀꜱ : <b>{u_cnt}</b>  •  ᴄʜᴀɴɴᴇʟꜱ : <b>{c_cnt}</b></blockquote>\n"
-            "ᴜᴘᴀʀ ᴡᴀʟᴀ ᴍᴇꜱꜱᴀɢᴇ ʙʜᴇᴊ ᴅᴇɪɴ?",
-            kb,
-        )
+        await _send_html(chat_id, "\n".join(lines), kb)
         return
 
     poll = await db.get_active_poll(user_id)
@@ -931,7 +963,7 @@ async def handle_message(msg: dict[str, Any]) -> None:
     if action == "add_chat":
         ref = _extract_chat_ref(msg)
         if ref is None:
-            await _send_html(chat_id, "<code>@username</code>, <code>-100...</code> ID bhejo ya post forward karo.")
+            await _send_html(chat_id, "Channel ya Group ka <code>@username</code>, <code>-100...</code> ID bhejo ya post forward karo.")
             return
         info = await tg.get_chat(ref)
         if not info:
@@ -939,12 +971,13 @@ async def handle_message(msg: dict[str, Any]) -> None:
             return
         cid = int(info["id"])
         ctype = info.get("type", "channel")
+        is_grp = ctype in ("group", "supergroup")
         bm = await tg.get_chat_member(cid, BOT_ID)
         bstatus = bm.get("status", "") if bm else ""
         if bstatus not in ("administrator", "creator"):
             await _send_html(chat_id, "⚠️ Bot is chat mein Admin nahi hai.")
             return
-        can_post = True if ctype != "channel" else (bstatus == "creator" or bool(bm.get("can_post_messages", False)))
+        can_post = True if is_grp else (bstatus == "creator" or bool(bm.get("can_post_messages", False)))
         if not can_post:
             await _send_html(chat_id, "⚠️ <b>Post Messages</b> permission ON karo.")
             return
@@ -952,7 +985,7 @@ async def handle_message(msg: dict[str, Any]) -> None:
             um = await tg.get_chat_member(cid, user_id)
             ustatus = um.get("status", "") if um else ""
             if ustatus not in ("administrator", "creator"):
-                await _send_html(chat_id, "⚠️ Aap is channel/group ke Admin ya Owner nahi ho. Sirf apna channel add karo.")
+                await _send_html(chat_id, "⚠️ Aap is channel/group ke Admin ya Owner nahi ho. Sirf apna channel/group add karo.")
                 return
         title = info.get("title") or info.get("username") or str(cid)
         await db.save_chat(user_id, cid, title, info.get("username"), ctype)
@@ -962,14 +995,17 @@ async def handle_message(msg: dict[str, Any]) -> None:
         )
         await db.clear_state(user_id)
         c_ref = f"@{info['username']}" if info.get("username") else str(cid)
+        k_icon = "🏘" if is_grp else "📢"
+        k_name = "ɢʀᴏᴜᴘ" if is_grp else "ᴄʜᴀɴɴᴇʟ"
         asyncio.create_task(send_log(
-            "📌 <b>ᴄʜᴀɴɴᴇʟ ꜱᴀᴠᴇᴅ</b>\n"
+            f"{k_icon} <b>{k_name} ꜱᴀᴠᴇᴅ</b>\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n"
             f"<blockquote>• ʙʏ : {_user_tag(from_user, user_id)}\n"
             f"• ᴄʜᴀᴛ : <b>{html.escape(title)}</b> (<code>{html.escape(c_ref)}</code>)\n"
+            f"• ᴛʏᴘᴇ : {html.escape(ctype)}\n"
             f"• ᴛɪᴍᴇ : {fmt_ist(int(time.time()))}</blockquote>"
         ))
-        await _send_html(chat_id, f"✅ ꜱᴀᴠᴇᴅ: <b>{html.escape(title)}</b>")
+        await _send_html(chat_id, f"✅ {k_icon} ꜱᴀᴠᴇᴅ: <b>{html.escape(title)}</b>")
         await send_panel(chat_id, user_id)
         return
 
@@ -1059,7 +1095,12 @@ async def handle_owner_callback(cq_id: str, user_id: int, chat_id: int, msg_id: 
 
     if data.startswith("oc:chans:"):
         await tg.answer_callback(cq_id)
-        await show_oc_channels(chat_id, int(data.split(":")[2]), msg_id)
+        await show_oc_chats(chat_id, "channel", int(data.split(":")[2]), msg_id)
+        return
+
+    if data.startswith("oc:groups:"):
+        await tg.answer_callback(cq_id)
+        await show_oc_chats(chat_id, "group", int(data.split(":")[2]), msg_id)
         return
 
     if data.startswith("oc:u:"):
@@ -1137,7 +1178,12 @@ async def handle_owner_callback(cq_id: str, user_id: int, chat_id: int, msg_id: 
     if data == "olg:set":
         await db.set_state(user_id, "olg_chat")
         await tg.answer_callback(cq_id)
-        await _send_html(chat_id, "Log Group/Channel ka <code>-100...</code> ID, <code>@username</code> bhejo ya post forward karo (cancel: /cancel):")
+        await _edit_html(
+            chat_id, msg_id,
+            "📋 <b>ꜱᴇᴛ ʟᴏɢ ɢʀᴏᴜᴘ</b>\n━━━━━━━━━━━━━━━━━━━━━━\n"
+            "Log Group/Channel ka <code>-100...</code> ID, <code>@username</code> bhejo ya post forward karo.",
+            {"inline_keyboard": [[make_btn("❌ ᴄᴀɴᴄᴇʟ", "oc:log", style="danger")]]},
+        )
         return
 
     if data == "olg:toggle":
@@ -1173,13 +1219,23 @@ async def handle_owner_callback(cq_id: str, user_id: int, chat_id: int, msg_id: 
     if data == "ofj:chat":
         await db.set_state(user_id, "ofj_chat")
         await tg.answer_callback(cq_id)
-        await _send_html(chat_id, "Force Join channel ka <code>@username</code>, <code>-100...</code> ID bhejo ya post forward karo (cancel: /cancel):")
+        await _edit_html(
+            chat_id, msg_id,
+            "🔒 <b>ꜱᴇᴛ ꜰᴏʀᴄᴇ ᴊᴏɪɴ ᴄʜᴀᴛ</b>\n━━━━━━━━━━━━━━━━━━━━━━\n"
+            "Force Join channel/group ka <code>@username</code>, <code>-100...</code> ID bhejo ya post forward karo.",
+            {"inline_keyboard": [[make_btn("❌ ᴄᴀɴᴄᴇʟ", "oc:home", style="danger")]]},
+        )
         return
 
     if data == "ofj:link":
         await db.set_state(user_id, "ofj_link")
         await tg.answer_callback(cq_id)
-        await _send_html(chat_id, "Force Join button ka link bhejo, jaise <code>https://t.me/+xxxx</code> (cancel: /cancel):")
+        await _edit_html(
+            chat_id, msg_id,
+            "🔗 <b>ꜱᴇᴛ ꜰᴏʀᴄᴇ ᴊᴏɪɴ ʟɪɴᴋ</b>\n━━━━━━━━━━━━━━━━━━━━━━\n"
+            "Invite link bhejo, jaise <code>https://t.me/+xxxx</code>.",
+            {"inline_keyboard": [[make_btn("❌ ᴄᴀɴᴄᴇʟ", "oc:home", style="danger")]]},
+        )
         return
 
     if data == "ofj:toggle":
@@ -1203,29 +1259,39 @@ async def handle_owner_callback(cq_id: str, user_id: int, chat_id: int, msg_id: 
         if _broadcast_running:
             await tg.answer_callback(cq_id, "Ek broadcast already chal raha hai!", show_alert=True)
             return
+        await db.clear_state(user_id)
         await tg.answer_callback(cq_id)
         gcfg = await db.get_global()
+        ex_cid = gcfg.get("log_chat_id")
         u_cnt = len(await db.get_broadcast_user_ids())
-        c_cnt = len(await db.get_all_broadcast_channels(gcfg.get("log_chat_id")))
+        c_cnt = len(await db.get_all_broadcast_channels(ex_cid, "channel"))
+        g_cnt = len(await db.get_all_broadcast_channels(ex_cid, "group"))
         kb = {
             "inline_keyboard": [
-                [make_btn(f"👤 ᴀʟʟ ᴜꜱᴇʀꜱ ({u_cnt})", "bc:users", style="primary")],
-                [make_btn(f"📢 ᴀʟʟ ᴄʜᴀɴɴᴇʟꜱ ({c_cnt})", "bc:chans", style="success")],
-                [make_btn("🔥 ʙᴏᴛʜ (ᴜꜱᴇʀꜱ + ᴄʜᴀɴɴᴇʟꜱ)", "bc:both", style="danger")],
+                [make_btn(f"👤 ᴜꜱᴇʀꜱ ʙʀᴏᴀᴅᴄᴀꜱᴛ ({u_cnt})", "bc:users", style="primary")],
+                [make_btn(f"📢 ᴄʜᴀɴɴᴇʟꜱ ʙʀᴏᴀᴅᴄᴀꜱᴛ ({c_cnt})", "bc:chans", style="success")],
+                [make_btn(f"🏘 ɢʀᴏᴜᴘꜱ ʙʀᴏᴀᴅᴄᴀꜱᴛ ({g_cnt})", "bc:groups", style="primary")],
+                [make_btn("🔥 ʙʀᴏᴀᴅᴄᴀꜱᴛ ᴀʟʟ (ꜱᴀʙ)", "bc:all", style="danger")],
                 [make_btn("⬅️ ᴏᴡɴᴇʀ ᴄᴏɴᴛʀᴏʟ", "oc:home")],
             ]
         }
         await _edit_html(chat_id, msg_id, "📢 <b>ʙʀᴏᴀᴅᴄᴀꜱᴛ ᴛᴀʀɢᴇᴛ ᴄʜᴜɴᴏ :</b>", kb)
         return
 
-    if data in ("bc:users", "bc:chans", "bc:both"):
+    if data in ("bc:users", "bc:chans", "bc:groups", "bc:all"):
         if _broadcast_running:
             await tg.answer_callback(cq_id, "Ek broadcast already chal raha hai!", show_alert=True)
             return
-        tmap = {"bc:users": "users", "bc:chans": "channels", "bc:both": "both"}
-        await db.set_state(user_id, "bc_compose", {"target": tmap[data]})
+        tmap = {"bc:users": ("users", "👤 Users Only"), "bc:chans": ("channels", "📢 Channels Only"), "bc:groups": ("groups", "🏘 Groups Only"), "bc:all": ("all", "🔥 All (Users + Channels + Groups)")}
+        tkey, tlabel = tmap[data]
+        await db.set_state(user_id, "bc_compose", {"target": tkey})
         await tg.answer_callback(cq_id)
-        await _send_html(chat_id, "Ab broadcast wala message bhejo (text, photo, video, caption ya sticker). Cancel: /cancel")
+        await _edit_html(
+            chat_id, msg_id,
+            f"📢 <b>{tlabel}</b>\n━━━━━━━━━━━━━━━━━━━━━━\n"
+            "Ab apna broadcast message bhejo (text, photo, video, caption ya sticker).",
+            {"inline_keyboard": [[make_btn("⬅️ ᴛᴀʀɢᴇᴛꜱ", "oc:bc"), make_btn("❌ ᴄᴀɴᴄᴇʟ", "bc:cancel", style="danger")]]},
+        )
         return
 
     if data == "bc:cancel":
@@ -1294,10 +1360,10 @@ async def handle_callback(cq: dict[str, Any]) -> None:
         for check_cid in check_cids:
             member_ok = await tg.is_member(check_cid, user_id)
             if member_ok is False:
-                await tg.answer_callback(cq_id, "You have not joined this channel yet! Please join first to vote.", show_alert=True)
+                await tg.answer_callback(cq_id, "You have not joined this channel/group yet! Please join first to vote.", show_alert=True)
                 return
             if member_ok is None:
-                await tg.answer_callback(cq_id, "Could not verify channel membership. Please try again.", show_alert=True)
+                await tg.answer_callback(cq_id, "Could not verify membership. Please try again.", show_alert=True)
                 return
         res = await db.cast_vote(poll_id, user_id, slot, False)
         if res == "ok":
@@ -1369,18 +1435,19 @@ async def handle_callback(cq: dict[str, Any]) -> None:
         _panel_views.pop(user_id, None)
         await tg.answer_callback(cq_id)
         chats = await db.list_chats(user_id)
-        rows = [[make_btn("➕ ᴀᴅᴅ ɴᴇᴡ ᴄʜᴀᴛ ɪᴅ", "c:add", style="success")]]
+        rows = [[make_btn("➕ ᴀᴅᴅ ᴄʜᴀɴɴᴇʟ / ɢʀᴏᴜᴘ", "c:add", style="success")]]
         for ch in chats[:15]:
-            rows.append([make_btn(f"{ch['title'][:24]}", "m:chats"), make_btn("🗑", f"c:del:{ch['chat_id']}", style="danger")])
+            k_icon = "🏘" if ch.get("chat_type") in ("group", "supergroup") else "📢"
+            rows.append([make_btn(f"{k_icon} {ch['title'][:22]}", "m:chats"), make_btn("🗑", f"c:del:{ch['chat_id']}", style="danger")])
         rows.append([make_btn("⬅️ ʙᴀᴄᴋ", "m:home")])
-        await _edit_html(chat_id, msg_id, "📢 <b>ᴍᴇʀᴇ ᴄʜᴀɴɴᴇʟꜱ</b>", {"inline_keyboard": rows})
+        await _edit_html(chat_id, msg_id, "📢 <b>ᴍᴇʀᴇ ᴄʜᴀɴɴᴇʟꜱ & ɢʀᴏᴜᴘꜱ</b>", {"inline_keyboard": rows})
         return
 
     if data == "c:add":
         _panel_views.pop(user_id, None)
         await db.set_state(user_id, "add_chat")
         await tg.answer_callback(cq_id)
-        await _send_html(chat_id, "Bot ko Admin banao (Post, Edit, Delete), phir <code>@username</code>, <code>-100...</code> ID bhejo ya post forward karo.")
+        await _send_html(chat_id, "Bot ko apne Channel ya Group mein Admin banao, phir <code>@username</code>, <code>-100...</code> ID bhejo ya post forward karo.")
         return
 
     if data.startswith("c:del:"):
@@ -1391,11 +1458,12 @@ async def handle_callback(cq: dict[str, Any]) -> None:
         await db.delete_chat(user_id, int(raw_cid))
         await tg.answer_callback(cq_id, "Removed.")
         chats = await db.list_chats(user_id)
-        rows = [[make_btn("➕ ᴀᴅᴅ ɴᴇᴡ ᴄʜᴀᴛ ɪᴅ", "c:add", style="success")]]
+        rows = [[make_btn("➕ ᴀᴅᴅ ᴄʜᴀɴɴᴇʟ / ɢʀᴏᴜᴘ", "c:add", style="success")]]
         for ch in chats[:15]:
-            rows.append([make_btn(f"{ch['title'][:24]}", "m:chats"), make_btn("🗑", f"c:del:{ch['chat_id']}", style="danger")])
+            k_icon = "🏘" if ch.get("chat_type") in ("group", "supergroup") else "📢"
+            rows.append([make_btn(f"{k_icon} {ch['title'][:22]}", "m:chats"), make_btn("🗑", f"c:del:{ch['chat_id']}", style="danger")])
         rows.append([make_btn("⬅️ ʙᴀᴄᴋ", "m:home")])
-        await _edit_html(chat_id, msg_id, "📢 <b>ᴍᴇʀᴇ ᴄʜᴀɴɴᴇʟꜱ</b>", {"inline_keyboard": rows})
+        await _edit_html(chat_id, msg_id, "📢 <b>ᴍᴇʀᴇ ᴄʜᴀɴɴᴇʟꜱ & ɢʀᴏᴜᴘꜱ</b>", {"inline_keyboard": rows})
         return
 
     if data == "m:stop":
@@ -1519,7 +1587,7 @@ async def handle_callback(cq: dict[str, Any]) -> None:
         ))
         await _edit_html(
             chat_id, msg_id,
-            f"✅ <b>{html.escape(target_p['title'])}</b> delete ho gaya." + (f"\nChannel post deleted: <b>{del_ok}/{len(pub_list)}</b>" if pub_list else ""),
+            f"✅ <b>{html.escape(target_p['title'])}</b> delete ho gaya." + (f"\nPost deleted: <b>{del_ok}/{len(pub_list)}</b>" if pub_list else ""),
             {"inline_keyboard": [[make_btn("⬅️ ᴘᴀɴᴇʟ", "m:home", style="primary")]]},
         )
         return
@@ -1552,18 +1620,21 @@ async def handle_callback(cq: dict[str, Any]) -> None:
         await tg.answer_callback(cq_id)
         chats = await db.list_chats(user_id)
         if not chats:
-            await _edit_html(chat_id, msg_id, "Pehle <b>Add Chat ID</b> se apna channel add karo.", {"inline_keyboard": [[make_btn("⬅️ ʙᴀᴄᴋ", "m:home")]]})
+            await _edit_html(chat_id, msg_id, "Pehle <b>Add Channel / Group</b> se apna channel ya group add karo.", {"inline_keyboard": [[make_btn("⬅️ ʙᴀᴄᴋ", "m:home")]]})
             return
-        rows = [[make_btn(f"📤 {c['title'][:30]}", f"send:{c['chat_id']}", style="success")] for c in chats[:15]]
+        rows = []
+        for c in chats[:15]:
+            k_icon = "🏘" if c.get("chat_type") in ("group", "supergroup") else "📢"
+            rows.append([make_btn(f"{k_icon} {c['title'][:28]}", f"send:{c['chat_id']}", style="success")])
         rows.append([make_btn("⬅️ ʙᴀᴄᴋ", "m:home")])
-        await _edit_html(chat_id, msg_id, "<b>ᴄʜᴀɴɴᴇʟ ꜱᴇʟᴇᴄᴛ ᴋᴀʀᴏ :</b>", {"inline_keyboard": rows})
+        await _edit_html(chat_id, msg_id, "<b>ᴄʜᴀɴɴᴇʟ / ɢʀᴏᴜᴘ ꜱᴇʟᴇᴄᴛ ᴋᴀʀᴏ :</b>", {"inline_keyboard": rows})
         return
 
     if data.startswith("send:"):
         target_cid = int(data.split(":")[1])
         ch_info = await db.get_chat(user_id, target_cid)
         if not ch_info:
-            await tg.answer_callback(cq_id, "Ye channel aapke account mein saved nahi hai.", show_alert=True)
+            await tg.answer_callback(cq_id, "Ye chat aapke account mein saved nahi hai.", show_alert=True)
             return
         await tg.answer_callback(cq_id, "Sending...")
         ucfg = await db.get_user_cfg(user_id)
@@ -1584,6 +1655,7 @@ async def handle_callback(cq: dict[str, Any]) -> None:
         await refresh_owner_views(user_id)
         link = _build_post_link(ch_info, target_cid, sent_msg_id)
         c_ref = f"@{ch_info['username']}" if ch_info.get("username") else str(target_cid)
+        k_label = "ɢʀᴏᴜᴘ" if ch_info.get("chat_type") in ("group", "supergroup") else "ᴄʜᴀɴɴᴇʟ"
         c_names = ", ".join(c["name"] for c in sorted(poll.get("candidates", []), key=lambda x: x["slot"])[:6])
         log_kb = {"inline_keyboard": [[make_btn("🔗 ᴠɪᴇᴡ ᴘᴏꜱᴛ", url=link, style="primary")]]} if link else None
         asyncio.create_task(send_log(
@@ -1592,7 +1664,7 @@ async def handle_callback(cq: dict[str, Any]) -> None:
             f"<blockquote>• ʙʏ : {_user_tag(from_user, user_id)}\n"
             f"• ᴛɪᴛʟᴇ : <b>{html.escape(poll['title'])}</b>\n"
             f"• ɴᴀᴀᴍ : {html.escape(c_names[:140])}\n"
-            f"• ᴄʜᴀɴɴᴇʟ : <b>{html.escape(ch_info['title'])}</b> (<code>{html.escape(c_ref)}</code>)\n"
+            f"• {k_label} : <b>{html.escape(ch_info['title'])}</b> (<code>{html.escape(c_ref)}</code>)\n"
             f"• ᴛɪᴍᴇ : {fmt_ist(int(time.time()))}</blockquote>",
             log_kb,
         ))
@@ -1642,23 +1714,25 @@ async def handle_my_chat_member(upd: dict[str, Any]) -> None:
     title = chat.get("title") or chat.get("username") or str(chat_id)
     uname = chat.get("username")
     c_ref = f"@{uname}" if uname else str(chat_id)
-    can_post = True if ctype != "channel" else (new_st == "creator" or bool(new_member.get("can_post_messages", False)))
-    can_edit = True if ctype != "channel" else (new_st == "creator" or bool(new_member.get("can_edit_messages", False)))
+    is_grp = ctype in ("group", "supergroup")
+    can_post = True if is_grp else (new_st == "creator" or bool(new_member.get("can_post_messages", False)))
+    can_edit = True if is_grp else (new_st == "creator" or bool(new_member.get("can_edit_messages", False)))
     can_del = (new_st == "creator" or bool(new_member.get("can_delete_messages", False)))
 
     await db.upsert_bot_chat(
         chat_id, title, uname, ctype, actor_id or None, new_st, can_post,
-        actor.get("first_name", ""), uname_none := actor.get("username"),
+        actor.get("first_name", ""), actor.get("username"),
     )
 
     was_admin = old_st in ("administrator", "creator")
     is_admin_now = new_st in ("administrator", "creator")
     now_str = fmt_ist(int(time.time()))
+    k_label = "ɢʀᴏᴜᴘ" if is_grp else "ᴄʜᴀɴɴᴇʟ"
 
     if is_admin_now and not was_admin:
         perms = f"Post: {'✅' if can_post else '❌'} | Edit: {'✅' if can_edit else '❌'} | Del: {'✅' if can_del else '❌'}"
         text = (
-            "🎉 <b>ʙᴏᴛ ᴍᴀᴅᴇ ᴀᴅᴍɪɴ</b>\n"
+            f"🎉 <b>ʙᴏᴛ ᴍᴀᴅᴇ ᴀᴅᴍɪɴ ({k_label})</b>\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n"
             f"<blockquote>• ᴄʜᴀᴛ : <b>{html.escape(title)}</b>\n"
             f"• ɪᴅ / ᴜꜱᴇʀ : <code>{html.escape(c_ref)}</code> ({html.escape(ctype)})\n"
@@ -1669,7 +1743,7 @@ async def handle_my_chat_member(upd: dict[str, Any]) -> None:
         await send_log(text)
         await notify_owner_dm(text)
     elif (was_admin and not is_admin_now) or (new_st in ("left", "kicked") and old_st not in ("left", "kicked")):
-        label = "🗑 <b>ʙᴏᴛ ʀᴇᴍᴏᴠᴇᴅ / ᴋɪᴄᴋᴇᴅ</b>" if new_st in ("left", "kicked") else "⚠️ <b>ʙᴏᴛ ᴅᴇᴍᴏᴛᴇᴅ</b>"
+        label = f"🗑 <b>ʙᴏᴛ ʀᴇᴍᴏᴠᴇᴅ ({k_label})</b>" if new_st in ("left", "kicked") else f"⚠️ <b>ʙᴏᴛ ᴅᴇᴍᴏᴛᴇᴅ ({k_label})</b>"
         text = (
             f"{label}\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n"

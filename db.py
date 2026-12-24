@@ -120,7 +120,7 @@ class Database:
         docs = await self.users.find({"blocked": {"$ne": True}}, {"user_id": 1}).to_list(length=50000)
         return [int(d["user_id"]) for d in docs if "user_id" in d]
 
-    # ---------- Bot Added Channels (my_chat_member + Add Chat ID) ----------
+    # ---------- Bot Added Channels & Groups ----------
     async def upsert_bot_chat(
         self,
         chat_id: int,
@@ -159,7 +159,7 @@ class Database:
             {"$set": {"status": status, "updated_at": int(time.time())}},
         )
 
-    async def get_all_channel_records(self) -> list[dict[str, Any]]:
+    async def get_all_channel_records(self, chat_kind: str | None = None) -> list[dict[str, Any]]:
         merged: dict[int, dict[str, Any]] = {}
         dead_ids: set[int] = set()
 
@@ -202,11 +202,19 @@ class Database:
                 merged[cid]["owners"].append(oid)
 
         records = list(merged.values())
+        if chat_kind == "channel":
+            records = [r for r in records if r.get("chat_type") == "channel"]
+        elif chat_kind == "group":
+            records = [r for r in records if r.get("chat_type") in ("group", "supergroup")]
         records.sort(key=lambda r: r["title"].lower())
         return records
 
-    async def get_all_broadcast_channels(self, exclude_chat_id: int | None = None) -> list[dict[str, Any]]:
-        recs = await self.get_all_channel_records()
+    async def get_all_broadcast_channels(
+        self,
+        exclude_chat_id: int | None = None,
+        chat_kind: str | None = None,
+    ) -> list[dict[str, Any]]:
+        recs = await self.get_all_channel_records(chat_kind=chat_kind)
         ex = int(exclude_chat_id) if exclude_chat_id else None
         return [r for r in recs if ex is None or int(r["chat_id"]) != ex]
 
@@ -238,7 +246,9 @@ class Database:
     async def get_global_stats(self) -> dict[str, int]:
         total_users = await self.users.count_documents({})
         blocked_users = await self.users.count_documents({"blocked": True})
-        total_channels = len(await self.get_all_channel_records())
+        all_recs = await self.get_all_channel_records()
+        total_channels = sum(1 for r in all_recs if r.get("chat_type") == "channel")
+        total_groups = sum(1 for r in all_recs if r.get("chat_type") in ("group", "supergroup"))
         total_polls = await self.polls.count_documents({})
         live_polls = await self.polls.count_documents({"status": "live"})
         ended_polls = await self.polls.count_documents({"status": "ended"})
@@ -248,6 +258,8 @@ class Database:
             "total_users": int(total_users),
             "blocked_users": int(blocked_users),
             "total_channels": int(total_channels),
+            "total_groups": int(total_groups),
+            "total_chats": int(len(all_recs)),
             "total_polls": int(total_polls),
             "live_polls": int(live_polls),
             "ended_polls": int(ended_polls),
@@ -256,12 +268,24 @@ class Database:
         }
 
     async def get_user_summaries(self) -> list[dict[str, Any]]:
-        ch_counts: dict[int, set[int]] = {}
-        async for ch in self.chats.find({}, {"owner_id": 1, "chat_id": 1}):
-            ch_counts.setdefault(int(ch.get("owner_id", 0)), set()).add(int(ch["chat_id"]))
-        async for b in self.bot_chats.find({"status": {"$nin": ["left", "kicked"]}, "added_by": {"$exists": True}}):
+        dead_ids: set[int] = set()
+        user_chats: dict[int, dict[int, str]] = {}
+
+        async for b in self.bot_chats.find({}):
+            cid = int(b["chat_id"])
+            if b.get("status") in ("left", "kicked"):
+                dead_ids.add(cid)
+                continue
             if b.get("added_by"):
-                ch_counts.setdefault(int(b["added_by"]), set()).add(int(b["chat_id"]))
+                user_chats.setdefault(int(b["added_by"]), {})[cid] = b.get("chat_type") or "channel"
+
+        async for ch in self.chats.find({}, {"owner_id": 1, "chat_id": 1, "chat_type": 1}):
+            cid = int(ch["chat_id"])
+            if cid in dead_ids:
+                continue
+            oid = int(ch.get("owner_id", 0))
+            if oid:
+                user_chats.setdefault(oid, {})[cid] = ch.get("chat_type") or "channel"
 
         poll_stats: dict[int, dict[str, int]] = {}
         async for p in self.polls.find({}, {"owner_id": 1, "status": 1, "candidates.votes": 1}):
@@ -284,7 +308,7 @@ class Database:
                 "blocked": bool(u.get("blocked", False)),
             }
 
-        for extra_uid in set(ch_counts.keys()) | set(poll_stats.keys()):
+        for extra_uid in set(user_chats.keys()) | set(poll_stats.keys()):
             if extra_uid and extra_uid not in users_map:
                 users_map[extra_uid] = {
                     "user_id": extra_uid,
@@ -297,14 +321,18 @@ class Database:
 
         items: list[dict[str, Any]] = []
         for uid, info in users_map.items():
+            cmap = user_chats.get(uid, {})
+            ch_n = sum(1 for t in cmap.values() if t == "channel")
+            gr_n = sum(1 for t in cmap.values() if t in ("group", "supergroup"))
             ps = poll_stats.get(uid, {"total": 0, "live": 0, "votes": 0})
-            info["channels"] = len(ch_counts.get(uid, set()))
+            info["channels"] = ch_n
+            info["groups"] = gr_n
             info["polls"] = ps["total"]
             info["live_polls"] = ps["live"]
             info["votes"] = ps["votes"]
             items.append(info)
 
-        items.sort(key=lambda x: (-x["live_polls"], -x["channels"], -x["polls"], -x["last_seen"]))
+        items.sort(key=lambda x: (-x["live_polls"], -(x["channels"] + x["groups"]), -x["polls"], -x["last_seen"]))
         return items
 
     # ---------- User Input State ----------
