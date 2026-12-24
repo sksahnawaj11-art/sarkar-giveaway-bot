@@ -56,7 +56,7 @@ def is_owner(user_id: int) -> bool:
     return int(user_id) == int(OWNER_ID)
 
 
-def _api_post_sync(method: str, payload: dict[str, Any]) -> dict[str, Any]:
+def _api_post_sync(method: str, payload: dict[str, Any], timeout: int = 20) -> dict[str, Any]:
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/{method}"
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
@@ -66,7 +66,7 @@ def _api_post_sync(method: str, payload: dict[str, Any]) -> dict[str, Any]:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         raw = e.read().decode("utf-8", errors="replace")
@@ -115,6 +115,47 @@ async def _copy_message(chat_id: int, from_chat_id: int, message_id: int) -> dic
         "message_id": int(message_id),
     }
     return await asyncio.to_thread(_api_post_sync, "copyMessage", payload)
+
+
+async def _get_updates(offset: int, timeout: int = 30) -> list[dict[str, Any]]:
+    payload = {
+        "offset": int(offset),
+        "timeout": int(timeout),
+        "allowed_updates": [
+            "message",
+            "callback_query",
+            "chat_member",
+            "my_chat_member",
+            "chat_join_request",
+        ],
+    }
+    res = await asyncio.to_thread(_api_post_sync, "getUpdates", payload, timeout + 15)
+    if not res.get("ok"):
+        log.warning("getUpdates error (%s): %s", res.get("error_code"), res.get("description"))
+        await asyncio.sleep(2.0)
+        return []
+    return list(res.get("result") or [])
+
+
+async def _live_is_member(chat_id: int, user_id: int) -> bool | None:
+    res = await asyncio.to_thread(
+        _api_post_sync,
+        "getChatMember",
+        {"chat_id": int(chat_id), "user_id": int(user_id)},
+        15,
+    )
+    if not res.get("ok"):
+        desc = str(res.get("description", "")).lower()
+        if "user not found" in desc or "participant_id_invalid" in desc:
+            return False
+        return None
+    member = res.get("result") or {}
+    status = member.get("status", "")
+    if status in ("member", "administrator", "creator"):
+        return True
+    if status == "restricted":
+        return bool(member.get("is_member", False))
+    return False
 
 
 def _friendly_err(res: dict[str, Any]) -> tuple[str, bool]:
@@ -192,27 +233,41 @@ async def notify_user_start(from_user: dict[str, Any], is_new: bool, is_revisit:
         await notify_owner_dm(text)
 
 
+async def check_bot_fj_status(user_id: int) -> str:
+    if is_owner(user_id):
+        return "owner"
+    gcfg = await db.get_global()
+    fj_cid = gcfg.get("bot_fj_chat_id")
+    if not bool(gcfg.get("bot_fj_enabled", False)) or not fj_cid:
+        return "off"
+    cid = int(fj_cid)
+    member_ok = await _live_is_member(cid, user_id)
+    if member_ok is True:
+        await db.delete_join_request(cid, user_id)
+        return "member"
+    if await db.has_join_request(cid, user_id):
+        return "request"
+    if member_ok is False:
+        return "not_joined"
+    return "error"
+
+
 async def ensure_bot_join(
     chat_id: int,
     user_id: int,
     cq_id: str | None = None,
     edit_msg_id: int | None = None,
+    status_hint: str | None = None,
 ) -> bool:
-    if is_owner(user_id):
+    status = status_hint or await check_bot_fj_status(user_id)
+    if status in ("owner", "off", "member", "request"):
         return True
     gcfg = await db.get_global()
-    if not bool(gcfg.get("bot_fj_enabled", False)) or not gcfg.get("bot_fj_chat_id"):
-        return True
-
-    member_ok = await tg.is_member(int(gcfg["bot_fj_chat_id"]), user_id)
-    if member_ok is True:
-        return True
-
     fj_title = gcfg.get("bot_fj_title") or "Official Channel"
     fj_user = gcfg.get("bot_fj_username") or ""
     fj_link = gcfg.get("bot_fj_link") or (f"https://t.me/{fj_user}" if fj_user else "")
-    extra = "ᴍᴇᴍʙᴇʀꜱʜɪᴘ ᴠᴇʀɪꜰʏ ɴᴀʜɪ ʜᴏ ᴘᴀʏɪ. ᴛʜᴏᴅɪ ᴅᴇʀ ʙᴀᴀᴅ ᴠᴇʀɪꜰʏ ᴅᴀʙᴀᴏ." if member_ok is None else ""
-    alert_txt = "Could not verify join. Try again." if member_ok is None else "Pehle join karo, phir Verify dabao!"
+    extra = "ᴍᴇᴍʙᴇʀꜱʜɪᴘ ᴠᴇʀɪꜰʏ ɴᴀʜɪ ʜᴏ ᴘᴀʏɪ. ᴛʜᴏᴅɪ ᴅᴇʀ ʙᴀᴀᴅ ᴠᴇʀɪꜰʏ ᴅᴀʙᴀᴏ." if status == "error" else ""
+    alert_txt = "Could not verify join. Try again." if status == "error" else "Pehle join ya request bhejo, phir Verify dabao!"
 
     text, kb = render_fj_prompt(fj_title, fj_link, extra)
     if cq_id:
@@ -312,7 +367,9 @@ async def show_oc_home(chat_id: int, user_id: int, edit_msg_id: int | None = Non
     stats = await db.get_global_stats()
     fj_active = bool(gcfg.get("bot_fj_enabled", False) and gcfg.get("bot_fj_chat_id"))
     log_active = bool(gcfg.get("log_enabled", False) and gcfg.get("log_chat_id"))
-    text = render_oc_home_text(gcfg, stats)
+    fj_cid = gcfg.get("bot_fj_chat_id")
+    pending_reqs = await db.count_join_requests(int(fj_cid)) if fj_cid else 0
+    text = render_oc_home_text(gcfg, stats, pending_reqs)
     kb = render_oc_home_keyboard(fj_active, log_active)
     if edit_msg_id:
         res = await _edit_html(chat_id, edit_msg_id, text, kb)
@@ -858,7 +915,14 @@ async def handle_message(msg: dict[str, Any]) -> None:
         cid = int(info["id"])
         bm = await tg.get_chat_member(cid, BOT_ID)
         bst = bm.get("status", "") if bm else ""
-        warn = "\n⚠️ <b>Warning:</b> Bot Admin/Member nahi hai — verify fail ho sakta hai!" if bst not in ("administrator", "creator", "member") else ""
+        warn = ""
+        if bst not in ("administrator", "creator", "member"):
+            warn = "\n⚠️ <b>Warning:</b> Bot Admin/Member nahi hai — verify fail ho sakta hai!"
+        elif bst == "administrator" and not bool(bm.get("can_invite_users", False)):
+            warn = "\n⚠️ <b>Request Link Note:</b> Bot ko <b>Invite Users via Link</b> permission ON karo, tabhi request link auto verify hoga."
+        old_fj_cid = (await db.get_global()).get("bot_fj_chat_id")
+        if old_fj_cid and int(old_fj_cid) != cid:
+            await db.clear_join_requests(int(old_fj_cid))
         fields = {
             "bot_fj_chat_id": cid,
             "bot_fj_title": info.get("title") or info.get("username") or str(cid),
@@ -1251,7 +1315,16 @@ async def handle_owner_callback(cq_id: str, user_id: int, chat_id: int, msg_id: 
 
     if data == "ofj:clear":
         await db.set_global({"bot_fj_enabled": False, "bot_fj_chat_id": None, "bot_fj_title": "", "bot_fj_username": "", "bot_fj_link": ""})
+        await db.clear_join_requests()
         await tg.answer_callback(cq_id, "Force Join cleared!")
+        await show_oc_home(chat_id, user_id, msg_id)
+        return
+
+    if data == "ofj:clrreq":
+        gcfg = await db.get_global()
+        fj_cid = gcfg.get("bot_fj_chat_id")
+        n = await db.clear_join_requests(int(fj_cid) if fj_cid else None)
+        await tg.answer_callback(cq_id, f"Cleared {n} pending req(s)!", show_alert=False)
         await show_oc_home(chat_id, user_id, msg_id)
         return
 
@@ -1358,7 +1431,7 @@ async def handle_callback(cq: dict[str, Any]) -> None:
         pub_cids = [int(p["chat_id"]) for p in poll.get("published", [])] or [chat_id]
         check_cids = [chat_id] if chat_id in pub_cids else pub_cids
         for check_cid in check_cids:
-            member_ok = await tg.is_member(check_cid, user_id)
+            member_ok = await _live_is_member(check_cid, user_id)
             if member_ok is False:
                 await tg.answer_callback(cq_id, "You have not joined this channel/group yet! Please join first to vote.", show_alert=True)
                 return
@@ -1378,9 +1451,13 @@ async def handle_callback(cq: dict[str, Any]) -> None:
         asyncio.create_task(notify_user_start(from_user, True, False))
 
     if data == "fj:check":
-        if await ensure_bot_join(chat_id, user_id, cq_id=cq_id, edit_msg_id=msg_id):
-            await tg.answer_callback(cq_id, "✅ Verified! Welcome!", show_alert=False)
+        fj_st = await check_bot_fj_status(user_id)
+        if fj_st in ("owner", "off", "member", "request"):
+            ok_txt = "✅ Request confirmed! Welcome!" if fj_st == "request" else "✅ Verified! Welcome!"
+            await tg.answer_callback(cq_id, ok_txt, show_alert=False)
             await send_panel(chat_id, user_id, msg_id)
+            return
+        await ensure_bot_join(chat_id, user_id, cq_id=cq_id, edit_msg_id=msg_id, status_hint=fj_st)
         return
 
     if not await ensure_bot_join(chat_id, user_id, cq_id=cq_id, edit_msg_id=msg_id):
@@ -1680,14 +1757,33 @@ async def handle_chat_member(upd: dict[str, Any]) -> None:
     new_member = upd.get("new_chat_member") or {}
     old_st = old_member.get("status", "")
     new_st = new_member.get("status", "")
-    user_id = int((new_member.get("user") or {}).get("id", 0))
+    member_user = new_member.get("user") or {}
+    user_id = int(member_user.get("id", 0))
     if not chat_id or not user_id:
         return
     was_in = old_st in ("member", "administrator", "creator") or (old_st == "restricted" and bool(old_member.get("is_member", False)))
+    is_in = new_st in ("member", "administrator", "creator") or (new_st == "restricted" and bool(new_member.get("is_member", False)))
     is_out = new_st in ("left", "kicked") or (new_st == "restricted" and not bool(new_member.get("is_member", False)))
+
+    if is_in or is_out:
+        await db.delete_join_request(chat_id, user_id)
+
     if was_in and is_out:
         for pid in await db.remove_user_votes_for_chat(chat_id, user_id):
             schedule_refresh(pid)
+        gcfg = await db.get_global()
+        fj_cid = gcfg.get("bot_fj_chat_id")
+        if fj_cid and int(fj_cid) == chat_id and not is_owner(user_id):
+            _panel_views.pop(user_id, None)
+            if await db.get_user(user_id):
+                title = chat.get("title") or chat.get("username") or str(chat_id)
+                asyncio.create_task(send_log(
+                    "🚪 <b>ᴜꜱᴇʀ ʟᴇꜰᴛ ꜰᴏʀᴄᴇ ᴊᴏɪɴ</b>\n"
+                    "━━━━━━━━━━━━━━━━━━━━━━\n"
+                    f"<blockquote>• ᴜꜱᴇʀ : {_user_tag(member_user, user_id)}\n"
+                    f"• ᴄʜᴀᴛ : <b>{html.escape(title)}</b>\n"
+                    f"• ᴛɪᴍᴇ : {fmt_ist(int(time.time()))}</blockquote>"
+                ))
 
 
 async def handle_my_chat_member(upd: dict[str, Any]) -> None:
@@ -1757,6 +1853,28 @@ async def handle_my_chat_member(upd: dict[str, Any]) -> None:
         await notify_owner_dm(text)
 
 
+async def handle_chat_join_request(upd: dict[str, Any]) -> None:
+    chat = upd.get("chat") or {}
+    chat_id = int(chat.get("id", 0))
+    from_user = upd.get("from") or {}
+    user_id = int(from_user.get("id", 0))
+    if not chat_id or not user_id:
+        return
+    inv = upd.get("invite_link") or {}
+    await db.save_join_request(chat_id, user_id, str(inv.get("invite_link") or ""))
+    gcfg = await db.get_global()
+    fj_cid = gcfg.get("bot_fj_chat_id")
+    if fj_cid and int(fj_cid) == chat_id and bool(gcfg.get("bot_fj_enabled", False)):
+        title = chat.get("title") or chat.get("username") or str(chat_id)
+        asyncio.create_task(send_log(
+            "📩 <b>ꜰᴏʀᴄᴇ ᴊᴏɪɴ ʀᴇǫᴜᴇꜱᴛ</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"<blockquote>• ᴜꜱᴇʀ : {_user_tag(from_user, user_id)}\n"
+            f"• ᴄʜᴀᴛ : <b>{html.escape(title)}</b>\n"
+            f"• ᴛɪᴍᴇ : {fmt_ist(int(time.time()))}</blockquote>"
+        ))
+
+
 async def process_update(upd: dict[str, Any]) -> None:
     try:
         if "callback_query" in upd:
@@ -1767,6 +1885,8 @@ async def process_update(upd: dict[str, Any]) -> None:
             await handle_chat_member(upd["chat_member"])
         elif "my_chat_member" in upd:
             await handle_my_chat_member(upd["my_chat_member"])
+        elif "chat_join_request" in upd:
+            await handle_chat_join_request(upd["chat_join_request"])
     except Exception:
         log.exception("Update error")
 
@@ -1785,7 +1905,7 @@ async def main() -> None:
 
         offset = 0
         while True:
-            updates = await tg.get_updates(offset=offset, timeout=30)
+            updates = await _get_updates(offset=offset, timeout=30)
             for upd in updates:
                 offset = int(upd["update_id"]) + 1
                 asyncio.create_task(process_update(upd))

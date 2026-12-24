@@ -16,6 +16,7 @@ class Database:
         self.votes = self.db.votes
         self.state = self.db.state
         self.settings = self.db.settings
+        self.join_requests = self.db.join_requests
 
     async def init(self, owner_id: int = 0) -> None:
         if owner_id:
@@ -54,6 +55,7 @@ class Database:
         await self.votes.create_index([("poll_id", 1), ("user_id", 1)], unique=True)
         await self.votes.create_index([("poll_id", 1), ("slot", 1)])
         await self.state.create_index("user_id", unique=True)
+        await self.join_requests.create_index([("chat_id", 1), ("user_id", 1)], unique=True)
 
     # ---------- Global Settings (Owner Force Join & Log Group) ----------
     async def get_global(self) -> dict[str, Any]:
@@ -549,3 +551,41 @@ class Database:
                 await self.sync_counts(poll["_id"])
                 affected.append(poll["_id"])
         return affected
+
+    # ---------- Join Requests (Force Join Request Links) ----------
+    async def save_join_request(self, chat_id: int, user_id: int, invite_link: str = "") -> None:
+        await self.join_requests.update_one(
+            {"chat_id": int(chat_id), "user_id": int(user_id)},
+            {
+                "$set": {
+                    "status": "pending",
+                    "invite_link": (invite_link or "")[:200],
+                    "requested_at": int(time.time()),
+                }
+            },
+            upsert=True,
+        )
+
+    async def has_join_request(self, chat_id: int, user_id: int) -> bool:
+        doc = await self.join_requests.find_one(
+            {"chat_id": int(chat_id), "user_id": int(user_id), "status": "pending"},
+            {"_id": 1},
+        )
+        return doc is not None
+
+    async def delete_join_request(self, chat_id: int, user_id: int) -> int:
+        res = await self.join_requests.delete_one(
+            {"chat_id": int(chat_id), "user_id": int(user_id)}
+        )
+        return int(res.deleted_count)
+
+    async def clear_join_requests(self, chat_id: int | None = None) -> int:
+        q = {"chat_id": int(chat_id)} if chat_id is not None else {}
+        res = await self.join_requests.delete_many(q)
+        return int(res.deleted_count)
+
+    async def count_join_requests(self, chat_id: int | None = None) -> int:
+        q: dict[str, Any] = {"status": "pending"}
+        if chat_id is not None:
+            q["chat_id"] = int(chat_id)
+        return int(await self.join_requests.count_documents(q))

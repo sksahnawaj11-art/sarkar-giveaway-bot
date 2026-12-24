@@ -235,14 +235,14 @@ def render_fj_prompt(title: str, link: str, extra_note: str = "") -> tuple[str, 
     lines = [
         "🔒 <b>ᴊᴏɪɴ ʀᴇǫᴜɪʀᴇᴅ</b>",
         "━━━━━━━━━━━━━━━━━━━━━━",
-        f"<blockquote>ʙᴏᴛ ᴜꜱᴇ ᴋᴀʀɴᴇ ᴋᴇ ʟɪʏᴇ ᴘᴇʜʟᴇ <b>{safe_title}</b> ᴊᴏɪɴ ᴋᴀʀᴏ, ᴘʜɪʀ <b>ᴠᴇʀɪꜰʏ</b> ᴅᴀʙᴀᴏ.</blockquote>",
+        f"<blockquote>ʙᴏᴛ ᴜꜱᴇ ᴋᴀʀɴᴇ ᴋᴇ ʟɪʏᴇ ᴘᴇʜʟᴇ <b>{safe_title}</b> ᴊᴏɪɴ / ʀᴇǫᴜᴇꜱᴛ ᴋᴀʀᴏ, ᴘʜɪʀ <b>ᴠᴇʀɪꜰʏ</b> ᴅᴀʙᴀᴏ.</blockquote>",
     ]
     if extra_note:
         lines.append(f"<i>{html.escape(extra_note)}</i>")
     lines.append(promoted_line())
     rows: list[list[dict[str, Any]]] = []
     if link:
-        rows.append([make_btn("🔗  ᴊᴏɪɴ ɴᴏᴡ", url=link, style="primary")])
+        rows.append([make_btn("🔗  ᴊᴏɪɴ / ʀᴇǫᴜᴇꜱᴛ", url=link, style="primary")])
     rows.append([make_btn("✅  ᴊᴏɪɴᴇᴅ / ᴠᴇʀɪꜰʏ", "fj:check", style="success")])
     return "\n".join(lines), {"inline_keyboard": rows}
 
@@ -265,7 +265,7 @@ def render_oc_stats_text(stats: dict[str, int]) -> str:
     )
 
 
-def render_oc_home_text(gcfg: dict[str, Any], stats: dict[str, int]) -> str:
+def render_oc_home_text(gcfg: dict[str, Any], stats: dict[str, int], pending_reqs: int = 0) -> str:
     fj_on = bool(gcfg.get("bot_fj_enabled", False) and gcfg.get("bot_fj_chat_id"))
     fj_title = gcfg.get("bot_fj_title") or ""
     fj_user = gcfg.get("bot_fj_username") or ""
@@ -287,7 +287,8 @@ def render_oc_home_text(gcfg: dict[str, Any], stats: dict[str, int]) -> str:
         "</blockquote>\n"
         f"🔒 <b>ꜰᴏʀᴄᴇ ᴊᴏɪɴ :</b> {'🟢 ᴏɴ' if fj_on else '🔴 ᴏꜰꜰ'}\n"
         f"  ├ ᴄʜᴀᴛ : <code>{html.escape(fj_disp)}</code>\n"
-        f"  └ ʟɪɴᴋ : <code>{html.escape(fj_link or 'ɴᴏᴛ ꜱᴇᴛ')}</code>\n"
+        f"  ├ ʟɪɴᴋ : <code>{html.escape(fj_link or 'ɴᴏᴛ ꜱᴇᴛ')}</code>\n"
+        f"  └ ᴘᴇɴᴅɪɴɢ ʀᴇǫꜱ : <b>{int(pending_reqs)}</b>\n"
         f"📋 <b>ʟᴏɢ ɢʀᴏᴜᴘ :</b> {'🟢 ᴏɴ' if log_on else '🔴 ᴏꜰꜰ'}\n"
         f"  └ ᴄʜᴀᴛ : <code>{html.escape(log_disp)}</code>\n"
         f"{promoted_line()}"
@@ -312,6 +313,7 @@ def render_oc_home_keyboard(fj_active: bool, log_active: bool) -> dict[str, Any]
                 make_btn(toggle_label, "ofj:toggle", style="danger" if fj_active else "success"),
                 make_btn("🗑  ᴄʟᴇᴀʀ ꜰᴊ", "ofj:clear", style="danger"),
             ],
+            [make_btn("🔄  ᴄʟᴇᴀʀ ᴘᴇɴᴅɪɴɢ ʀᴇǫꜱ", "ofj:clrreq", style="primary")],
             [make_btn("⬅️  ʙᴀᴄᴋ ᴛᴏ ᴘᴀɴᴇʟ", "m:home", style="primary")],
         ]
     }
