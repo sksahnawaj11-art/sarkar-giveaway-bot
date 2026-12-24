@@ -450,7 +450,55 @@ def render_help_text() -> str:
     )
 
 # --- WINNER KEEP BUTTONS START ---
+_orig_render_poll_text = render_poll_text
 _orig_render_poll_keyboard = render_poll_keyboard
+
+
+def _rank_label(n: int) -> str:
+    if 10 <= (n % 100) <= 20:
+        suf = "ᴛʜ"
+    else:
+        suf = {1: "ꜱᴛ", 2: "ɴᴅ", 3: "ʀᴅ"}.get(n % 10, "ᴛʜ")
+    return f"{n}{suf}"
+
+
+def _link_name(name: str, url: str = "") -> str:
+    safe = html.escape(name)
+    if url:
+        return f'<a href="{html.escape(url, quote=True)}">{safe}</a>'
+    return safe
+
+
+def contestant_display_name(poll: dict[str, Any]) -> str:
+    title = str(poll.get("title") or "").strip()
+    cands = poll.get("candidates") or []
+    if len(cands) == 1:
+        cname = str(cands[0].get("name") or "").strip()
+        if not cname or cname.lower() in ("vote", "vote here", "vote now", "voting"):
+            return title or "Participant"
+        if title and title.lower() not in ("giveaway", "poll", "vote", "voting"):
+            return title
+        return cname or title or "Participant"
+    return title or "Participant"
+
+
+def render_poll_text(poll: dict[str, Any]) -> str:
+    if poll.get("status") != "ended":
+        return _orig_render_poll_text(poll)
+    title = html.escape(str(poll.get("title") or "Giveaway")[:120])
+    if poll.get("is_winner") is False:
+        rank_lbl = html.escape(str(poll.get("rank_label") or "Closed"))
+        return (
+            f"<b>{title}</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"<blockquote>⏹ <b>ᴠᴏᴛɪɴɢ ꜱᴛᴏᴘᴘᴇᴅ</b> • {rank_lbl}</blockquote>"
+        )
+    wtext = html.escape(str(poll.get("winner_text") or "No votes"))
+    return (
+        f"<b>{title}</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"<blockquote>⏹ <b>ᴠᴏᴛɪɴɢ ꜱᴛᴏᴘᴘᴇᴅ</b> • 🏆 <b>{wtext}</b></blockquote>"
+    )
 
 
 def render_poll_keyboard(poll: dict[str, Any], *args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -461,7 +509,7 @@ def render_poll_keyboard(poll: dict[str, Any], *args: Any, **kwargs: Any) -> dic
     return _orig_render_poll_keyboard(poll, *args, **kwargs)
 
 
-def render_winner_post_text(poll: dict[str, Any]) -> str:
+def render_winner_post_text(poll: dict[str, Any], winner_url: str = "") -> str:
     title = html.escape(str(poll.get("title") or "Giveaway")[:120])
     cands = sorted(
         poll.get("candidates", []),
@@ -471,46 +519,115 @@ def render_winner_post_text(poll: dict[str, Any]) -> str:
     top = int(cands[0].get("votes", 0)) if cands else 0
     winners = [c for c in cands if top > 0 and int(c.get("votes", 0)) == top]
 
-    def _vword(n: int) -> str:
-        return "ᴠᴏᴛᴇ" if n == 1 else "ᴠᴏᴛᴇꜱ"
+    if len(cands) == 1:
+        dname = contestant_display_name(poll)[:40]
+        if top > 0:
+            w_disp = _link_name(dname, winner_url)
+            return (
+                "🎉 <b>ɢɪᴠᴇᴀᴡᴀʏ ᴡɪɴɴᴇʀ</b> 🎉\n"
+                "━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"🏆 <b>ᴡɪɴɴᴇʀ :</b> {w_disp}\n"
+                f"🗳 <b>ᴠᴏᴛᴇꜱ :</b> {top}"
+            )
+        return (
+            "🎉 <b>ɢɪᴠᴇᴀᴡᴀʏ ʀᴇꜱᴜʟᴛ</b> 🎉\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"📌 <b>{html.escape(dname)}</b>\n"
+            "ℹ️ <b>ᴋᴏɪ ᴠᴏᴛᴇ ɴᴀʜɪ ᴀᴀʏᴀ</b>\n"
+            "🗳 <b>ᴠᴏᴛᴇꜱ :</b> 0"
+        )
 
     if winners:
-        shown = [html.escape(str(w.get("name") or "Option")[:40]) for w in winners[:5]]
+        shown = [_link_name(str(w.get("name") or "Participant")[:40], winner_url) for w in winners[:5]]
         wnames = " &amp; ".join(shown)
         if len(winners) > 5:
             wnames += f" +{len(winners) - 5}"
-        if len(winners) == 1:
-            win_line = f"🏆 <b>ᴡɪɴɴᴇʀ : {wnames}</b>\n📊 <b>ᴠᴏᴛᴇꜱ :</b> {top} {_vword(top)}"
-        else:
-            win_line = f"🏆 <b>ᴡɪɴɴᴇʀꜱ (ᴛɪᴇ) : {wnames}</b>\n📊 <b>ᴠᴏᴛᴇꜱ :</b> {top} {_vword(top)} (ᴇᴀᴄʜ)"
+        lbl = "ᴡɪɴɴᴇʀ" if len(winners) == 1 else "ᴡɪɴɴᴇʀꜱ (ᴛɪᴇ)"
+        head_tag = "ɢɪᴠᴇᴀᴡᴀʏ ᴡɪɴɴᴇʀ"
+        win_line = f"🏆 <b>{lbl} :</b> {wnames}"
     else:
+        head_tag = "ɢɪᴠᴇᴀᴡᴀʏ ʀᴇꜱᴜʟᴛ"
         win_line = "ℹ️ <b>ᴋᴏɪ ᴠᴏᴛᴇ ɴᴀʜɪ ᴀᴀʏᴀ</b>"
 
     lines: list[str] = []
-    if len(cands) > 1 and total > 0:
-        used = 0
-        rank = 0
-        prev_v: int | None = None
-        for i, c in enumerate(cands, 1):
-            v = int(c.get("votes", 0))
-            if prev_v is None or v < prev_v:
-                rank = i
-            prev_v = v
-            badge = "🥇" if (top > 0 and v == top) else ("🥈" if rank == 2 else ("🥉" if rank == 3 else f"{rank}."))
-            cname = html.escape(str(c.get("name") or "Option")[:35])
-            pct = f" ({(v * 100) // total}%)" if total > 0 else ""
-            row = f"{badge} {cname} — <b>{v}</b>{pct}"
-            if lines and used + len(row) > 650:
-                lines.append(f"<i>+{len(cands) - (i - 1)} ᴀᴜʀ ɴᴀᴀᴍ...</i>")
-                break
-            lines.append(row)
-            used += len(row) + 1
+    used = 0
+    tier = 0
+    prev_v: int | None = None
+    for i, c in enumerate(cands, 1):
+        v = int(c.get("votes", 0))
+        if prev_v is None or v < prev_v:
+            tier += 1
+        prev_v = v
+        cname = html.escape(str(c.get("name") or "Participant")[:35])
+        pct = f" ({(v * 100) // total}%)" if total > 0 else ""
+        if top > 0:
+            badge = "🥇" if v == top else ("🥈" if tier == 2 else ("🥉" if tier == 3 else "▫️"))
+            row = f"{badge} <b>{_rank_label(tier)} :</b> {cname} — <b>{v}</b>{pct}"
+        else:
+            row = f"{i}. {cname} — <b>0</b>"
+        if lines and used + len(row) > 650:
+            lines.append(f"<i>+{len(cands) - (i - 1)} ᴀᴜʀ ɴᴀᴀᴍ...</i>")
+            break
+        lines.append(row)
+        used += len(row) + 1
 
     body = ("\n<blockquote>" + "\n".join(lines) + "</blockquote>") if lines else ""
     return (
-        "🎉 <b>ɢɪᴠᴇᴀᴡᴀʏ ᴡɪɴɴᴇʀ</b> 🎉\n"
+        f"🎉 <b>{head_tag}</b> 🎉\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
         f"📌 <b>{title}</b>\n\n"
+        f"{win_line}"
+        f"{body}\n"
+        f"🗳 <b>ᴛᴏᴛᴀʟ ᴠᴏᴛᴇꜱ :</b> {total}"
+    )
+
+
+def render_group_winner_post_text(entries: list[dict[str, Any]], chat_title: str = "") -> str:
+    sorted_e = sorted(entries, key=lambda x: (-int(x["votes"]), str(x["name"]).lower()))
+    total = sum(int(e["votes"]) for e in sorted_e)
+    top = int(sorted_e[0]["votes"]) if sorted_e else 0
+    winners = [e for e in sorted_e if top > 0 and int(e["votes"]) == top]
+
+    if winners:
+        shown = [_link_name(str(w["name"])[:40], str(w.get("url") or "")) for w in winners[:5]]
+        wnames = " &amp; ".join(shown)
+        if len(winners) > 5:
+            wnames += f" +{len(winners) - 5}"
+        lbl = "ᴡɪɴɴᴇʀ" if len(winners) == 1 else "ᴡɪɴɴᴇʀꜱ (ᴛɪᴇ)"
+        head_tag = "ɢɪᴠᴇᴀᴡᴀʏ ᴡɪɴɴᴇʀ"
+        win_line = f"🏆 <b>{lbl} :</b> {wnames}"
+    else:
+        head_tag = "ɢɪᴠᴇᴀᴡᴀʏ ʀᴇꜱᴜʟᴛ"
+        win_line = "ℹ️ <b>ᴋᴏɪ ᴠᴏᴛᴇ ɴᴀʜɪ ᴀᴀʏᴀ</b>"
+
+    lines: list[str] = []
+    used = 0
+    tier = 0
+    prev_v: int | None = None
+    for i, e in enumerate(sorted_e, 1):
+        v = int(e["votes"])
+        if prev_v is None or v < prev_v:
+            tier += 1
+        prev_v = v
+        nm = _link_name(str(e["name"])[:35], str(e.get("url") or ""))
+        pct = f" ({(v * 100) // total}%)" if total > 0 else ""
+        if top > 0:
+            badge = "🥇" if v == top else ("🥈" if tier == 2 else ("🥉" if tier == 3 else "▫️"))
+            row = f"{badge} <b>{_rank_label(tier)} :</b> {nm} — <b>{v}</b>{pct}"
+        else:
+            row = f"{i}. {nm} — <b>0</b>"
+        if lines and used + len(row) > 700:
+            lines.append(f"<i>+{len(sorted_e) - (i - 1)} ᴀᴜʀ ɴᴀᴀᴍ...</i>")
+            break
+        lines.append(row)
+        used += len(row) + 1
+
+    head_sub = f"\n📢 <b>{html.escape(chat_title[:60])}</b>\n" if chat_title else "\n"
+    body = ("\n<blockquote>" + "\n".join(lines) + "</blockquote>") if lines else ""
+    return (
+        f"🎉 <b>{head_tag}</b> 🎉\n"
+        "━━━━━━━━━━━━━━━━━━━━━━"
+        f"{head_sub}\n"
         f"{win_line}"
         f"{body}\n"
         f"🗳 <b>ᴛᴏᴛᴀʟ ᴠᴏᴛᴇꜱ :</b> {total}"

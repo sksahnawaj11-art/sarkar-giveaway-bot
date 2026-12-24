@@ -806,42 +806,107 @@ async def refresh_all_live_polls(owner_uid: int) -> None:
 
 
 
+
+
+
 # --- SEND WINNER POST START ---
-async def send_winner_posts(ended_poll: dict[str, Any]) -> int:
+from ui import contestant_display_name, render_group_winner_post_text, render_winner_post_text
+
+
+def _rank_lbl(n: int) -> str:
+    if 10 <= (n % 100) <= 20:
+        suf = "ᴛʜ"
+    else:
+        suf = {1: "ꜱᴛ", 2: "ɴᴅ", 3: "ʀᴅ"}.get(n % 10, "ᴛʜ")
+    return f"{n}{suf}"
+
+
+def _msg_link(chat_id: int, message_id: int, username: str = "") -> str:
+    uname = (username or "").strip().lstrip("@")
+    mid = int(message_id or 0)
+    if mid <= 0:
+        return ""
+    if uname:
+        return f"https://t.me/{uname}/{mid}"
+    cid_s = str(int(chat_id))
+    if cid_s.startswith("-100") and len(cid_s) > 4:
+        return f"https://t.me/c/{cid_s[4:]}/{mid}"
+    return ""
+
+
+async def _send_reply_html(
+    chat_id: int,
+    reply_to_mid: int | None,
+    text: str,
+    reply_markup: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "chat_id": int(chat_id),
+        "text": text,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+    }
+    if reply_markup and reply_markup.get("inline_keyboard"):
+        payload["reply_markup"] = reply_markup
+    if reply_to_mid:
+        payload["reply_parameters"] = {
+            "message_id": int(reply_to_mid),
+            "allow_sending_without_reply": True,
+        }
+    res = await asyncio.to_thread(_api_post_sync, "sendMessage", payload)
+    if not res.get("ok") and res.get("error_code") == 429:
+        wait = float((res.get("parameters") or {}).get("retry_after", 2))
+        await asyncio.sleep(wait + 0.5)
+        res = await asyncio.to_thread(_api_post_sync, "sendMessage", payload)
+    low = str(res.get("description", "")).lower()
+    if (
+        not res.get("ok")
+        and res.get("error_code") == 400
+        and "reply_parameters" in payload
+        and ("reply" in low or "message" in low)
+    ):
+        payload.pop("reply_parameters", None)
+        res = await asyncio.to_thread(_api_post_sync, "sendMessage", payload)
+    return res
+
+
+async def _chat_meta_map() -> dict[int, dict[str, str]]:
+    out: dict[int, dict[str, str]] = {}
+    try:
+        for r in await db.get_all_channel_records():
+            cid = int(r["chat_id"])
+            out[cid] = {
+                "title": str(r.get("title") or r.get("username") or cid),
+                "username": str(r.get("username") or "").strip().lstrip("@"),
+            }
+    except Exception:
+        pass
+    return out
+
+
+async def send_winner_posts_ex(ended_poll: dict[str, Any]) -> dict[str, Any]:
     pub_list = list(ended_poll.get("published") or [])
     if not pub_list:
-        return 0
-    text = render_winner_post_text(ended_poll)
+        return {"sent": 0, "winner_url": "", "result_url": ""}
+    cmeta = await _chat_meta_map()
     sent = 0
+    first_win_url = ""
+    first_res_url = ""
     for pub in pub_list:
         cid = int(pub["chat_id"])
         mid = int(pub["message_id"])
-        payload: dict[str, Any] = {
-            "chat_id": cid,
-            "text": text,
-            "parse_mode": "HTML",
-            "disable_web_page_preview": True,
-            "reply_parameters": {
-                "message_id": mid,
-                "allow_sending_without_reply": True,
-            },
-        }
-        res = await asyncio.to_thread(_api_post_sync, "sendMessage", payload)
-        if not res.get("ok") and res.get("error_code") == 429:
-            wait = float((res.get("parameters") or {}).get("retry_after", 2))
-            await asyncio.sleep(wait + 0.5)
-            res = await asyncio.to_thread(_api_post_sync, "sendMessage", payload)
-        low = str(res.get("description", "")).lower()
-        if (
-            not res.get("ok")
-            and res.get("error_code") == 400
-            and "reply_parameters" in payload
-            and ("reply" in low or "message" in low)
-        ):
-            payload.pop("reply_parameters", None)
-            res = await asyncio.to_thread(_api_post_sync, "sendMessage", payload)
+        uname = (cmeta.get(cid) or {}).get("username", "")
+        win_url = _msg_link(cid, mid, uname)
+        if not first_win_url and win_url:
+            first_win_url = win_url
+        text = render_winner_post_text(ended_poll, winner_url=win_url)
+        kb = {"inline_keyboard": [[make_btn("👁  ᴠɪᴇᴡ ᴡɪɴɴᴇʀ ᴘᴏꜱᴛ", url=win_url, style="success")]]} if win_url else None
+        res = await _send_reply_html(cid, mid, text, reply_markup=kb)
         if res.get("ok"):
             sent += 1
+            rmid = int((res.get("result") or {}).get("message_id") or 0)
+            if not first_res_url and rmid:
+                first_res_url = _msg_link(cid, rmid, uname)
         else:
             log.warning(
                 "winner post failed in %s (%s): %s",
@@ -857,11 +922,15 @@ async def send_winner_posts(ended_poll: dict[str, Any]) -> int:
             f"• ꜱᴇɴᴛ : {sent}/{len(pub_list)}\n"
             f"• ᴛɪᴍᴇ : {fmt_ist(int(time.time()))}</blockquote>"
         ))
-    return sent
-# --- SEND WINNER POST END ---
+    return {"sent": sent, "winner_url": first_win_url, "result_url": first_res_url}
 
 
-async def stop_single_poll(poll_id: str, owner_uid: int) -> tuple[str, int, str] | None:
+async def send_winner_posts(ended_poll: dict[str, Any]) -> int:
+    info = await send_winner_posts_ex(ended_poll)
+    return int(info["sent"])
+
+
+async def stop_single_poll_info(poll_id: str, owner_uid: int) -> dict[str, Any] | None:
     fresh = await db.get_poll(poll_id, owner_id=owner_uid)
     if not fresh:
         return None
@@ -869,16 +938,226 @@ async def stop_single_poll(poll_id: str, owner_uid: int) -> tuple[str, int, str]
     fresh = await db.get_poll(poll_id, owner_id=owner_uid)
     if not fresh:
         return None
-    top, winners = compute_winners(fresh.get("candidates", []))
-    wtext = "No votes" if not winners else f"{' & '.join(w['name'] for w in winners)} ({top})"
+    cands = fresh.get("candidates") or []
+    top, winners = compute_winners(cands)
     ended_poll = dict(fresh)
     ended_poll["status"] = "ended"
-    ended_poll["winner_text"] = wtext
-    updated = await refresh_poll_posts(poll_id, poll_override=ended_poll)
-    await send_winner_posts(ended_poll)
-    await db.delete_poll(poll_id, owner_id=owner_uid)
-    return wtext, updated, fresh.get("title", "Poll")
 
+    if not winners or top <= 0:
+        wtext = "No votes"
+        ended_poll["is_winner"] = False
+        ended_poll["rank_label"] = "ℹ️ No votes (0)"
+        ended_poll["winner_text"] = wtext
+    elif len(cands) == 1:
+        dname = contestant_display_name(fresh)
+        wtext = f"ᴡɪɴɴᴇʀ : {dname} ({top})"
+        ended_poll["is_winner"] = True
+        ended_poll["winner_text"] = wtext
+    else:
+        lbl = "ᴡɪɴɴᴇʀ" if len(winners) == 1 else "ᴡɪɴɴᴇʀꜱ (ᴛɪᴇ)"
+        joined = " & ".join(w["name"] for w in winners)
+        wtext = f"{lbl} : {joined} ({top})"
+        ended_poll["is_winner"] = True
+        ended_poll["winner_text"] = wtext
+
+    updated = await refresh_poll_posts(poll_id, poll_override=ended_poll)
+    winfo = await send_winner_posts_ex(ended_poll)
+    await db.delete_poll(poll_id, owner_id=owner_uid)
+    return {
+        "winner": wtext,
+        "updated": updated,
+        "title": fresh.get("title", "Poll"),
+        "winner_url": winfo["winner_url"],
+        "result_url": winfo["result_url"],
+    }
+
+
+async def stop_chat_polls(target_chat_id: int, owner_uid: int) -> dict[str, Any] | None:
+    target_cid = int(target_chat_id)
+    cmeta = await _chat_meta_map()
+    cinfo = cmeta.get(target_cid) or {}
+    ctitle = cinfo.get("title", "")
+    cuname = cinfo.get("username", "")
+
+    live_polls = await get_live_polls(owner_uid)
+    entries: list[dict[str, Any]] = []
+
+    for lp in live_polls:
+        cands = lp.get("candidates") or []
+        if len(cands) != 1:
+            continue
+        pub_match = [x for x in (lp.get("published") or []) if int(x.get("chat_id", 0)) == target_cid]
+        if not pub_match:
+            continue
+        pid = lp["_id"]
+        await db.sync_counts(pid)
+        fresh = await db.get_poll(pid, owner_id=owner_uid)
+        if not fresh:
+            continue
+        fcands = fresh.get("candidates") or []
+        votes = sum(int(c.get("votes", 0)) for c in fcands)
+        dname = contestant_display_name(fresh)
+        mid = int(pub_match[0]["message_id"])
+        entries.append({
+            "poll_id": pid,
+            "poll": fresh,
+            "name": dname,
+            "votes": votes,
+            "pub": pub_match[0],
+            "message_id": mid,
+            "url": _msg_link(target_cid, mid, cuname),
+        })
+
+    if not entries:
+        return None
+
+    entries.sort(key=lambda x: (-int(x["votes"]), str(x["name"]).lower()))
+    top = int(entries[0]["votes"])
+    winners = [e for e in entries if top > 0 and int(e["votes"]) == top]
+    tier = 0
+    prev_v: int | None = None
+
+    for e in entries:
+        v = int(e["votes"])
+        if prev_v is None or v < prev_v:
+            tier += 1
+        prev_v = v
+
+        ended_poll = dict(e["poll"])
+        ended_poll["status"] = "ended"
+        ended_poll["published"] = [e["pub"]]
+
+        if top > 0 and v == top:
+            ended_poll["is_winner"] = True
+            lbl = "ᴡɪɴɴᴇʀ" if len(winners) == 1 else "ᴡɪɴɴᴇʀ (ᴛɪᴇ)"
+            ended_poll["winner_text"] = f"{lbl} : {e['name']} ({v})"
+        elif top == 0:
+            ended_poll["is_winner"] = False
+            ended_poll["rank_label"] = "ℹ️ No votes (0)"
+            ended_poll["winner_text"] = "No votes"
+        else:
+            badge = "🥈" if tier == 2 else ("🥉" if tier == 3 else "▫️")
+            ended_poll["is_winner"] = False
+            ended_poll["rank_label"] = f"{badge} {_rank_lbl(tier)} : {e['name']} ({v})"
+            ended_poll["winner_text"] = ended_poll["rank_label"]
+
+        await refresh_poll_posts(e["poll_id"], poll_override=ended_poll)
+
+        remaining = [
+            x for x in (e["poll"].get("published") or [])
+            if int(x.get("chat_id", 0)) != target_cid
+        ]
+        if remaining:
+            if hasattr(db, "update_published"):
+                await db.update_published(e["poll_id"], remaining)
+            else:
+                await db.polls.update_one({"_id": e["poll_id"]}, {"$set": {"published": remaining}})
+        else:
+            await db.delete_poll(e["poll_id"], owner_id=owner_uid)
+
+    res_text = render_group_winner_post_text(entries, chat_title=ctitle)
+    res_rows: list[list[dict[str, Any]]] = []
+    if len(winners) == 1 and winners[0]["url"]:
+        res_rows.append([make_btn("👁  ᴠɪᴇᴡ ᴡɪɴɴᴇʀ ᴘᴏꜱᴛ", url=winners[0]["url"], style="success")])
+    elif len(winners) > 1:
+        for w in winners[:3]:
+            if w["url"]:
+                res_rows.append([make_btn(f"👁  ᴠɪᴇᴡ : {w['name'][:18]}", url=w["url"], style="success")])
+    elif entries[0]["url"]:
+        res_rows.append([make_btn("👁  ᴠɪᴇᴡ ᴘᴏꜱᴛ", url=entries[0]["url"], style="primary")])
+
+    res_kb = {"inline_keyboard": res_rows} if res_rows else None
+    reply_mid = int(winners[0]["message_id"]) if winners else int(entries[0]["message_id"])
+    res = await _send_reply_html(target_cid, reply_mid, res_text, reply_markup=res_kb)
+    rmid = int((res.get("result") or {}).get("message_id") or 0)
+    result_url = _msg_link(target_cid, rmid, cuname) if res.get("ok") and rmid else ""
+    winner_url = winners[0]["url"] if winners else entries[0]["url"]
+
+    if winners:
+        wjoined = " & ".join(w["name"] for w in winners[:5])
+        wsummary = f"{wjoined} ({top})"
+    else:
+        wsummary = "No votes"
+
+    asyncio.create_task(send_log(
+        "🏁 <b>ɢɪᴠᴇᴀᴡᴀʏ ʀᴇꜱᴜʟᴛ ᴅᴇᴄʟᴀʀᴇᴅ</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"<blockquote>• ᴄʜᴀᴛ : <b>{html.escape(ctitle or str(target_cid))}</b>\n"
+        f"• ᴘᴏꜱᴛꜱ : <b>{len(entries)}</b>\n"
+        f"• ᴡɪɴɴᴇʀ : <b>{html.escape(wsummary)}</b>\n"
+        f"• ʀᴇꜱᴜʟᴛ ᴘᴏꜱᴛ : {'✅' if res.get('ok') else '❌'}\n"
+        f"• ᴛɪᴍᴇ : {fmt_ist(int(time.time()))}</blockquote>"
+    ))
+    return {
+        "count": len(entries),
+        "winner": wsummary,
+        "chat_title": ctitle or str(target_cid),
+        "posted": bool(res.get("ok")),
+        "winner_url": winner_url,
+        "result_url": result_url,
+    }
+
+
+async def show_stop_menu(chat_id: int, user_id: int, msg_id: int) -> None:
+    _panel_views.pop(user_id, None)
+    await prune_dead_live_polls(user_id, force=True)
+    live_polls = await get_live_polls(user_id)
+    if not live_polls:
+        await _edit_html(
+            chat_id,
+            msg_id,
+            "Abhi koi live voting nahi chal rahi hai.",
+            {"inline_keyboard": [[make_btn("⬅️ ʙᴀᴄᴋ", "m:home", style="primary")]]},
+        )
+        return
+
+    chat_groups: dict[int, list[dict[str, Any]]] = {}
+    for lp in live_polls:
+        if len(lp.get("candidates") or []) != 1:
+            continue
+        seen_cids: set[int] = set()
+        for pub in (lp.get("published") or []):
+            cid = int(pub.get("chat_id", 0))
+            if cid and cid not in seen_cids:
+                seen_cids.add(cid)
+                chat_groups.setdefault(cid, []).append(lp)
+
+    multi_chats = {cid: ps for cid, ps in chat_groups.items() if len(ps) >= 2}
+    cmeta = await _chat_meta_map()
+    rows: list[list[dict[str, Any]]] = []
+
+    for cid, ps in multi_chats.items():
+        ctitle = (cmeta.get(cid) or {}).get("title", str(cid))[:20]
+        rows.append([make_btn(f"🏆 ꜱᴛᴏᴘ {ctitle} ({len(ps)}) • 1 ᴡɪɴɴᴇʀ", f"stgrp:{cid}", style="success")])
+
+    if len(multi_chats) >= 2:
+        rows.append([make_btn("🔥 ꜱᴛᴏᴘ ᴀʟʟ & ᴡɪɴɴᴇʀ", "stgrp_all", style="danger")])
+
+    for lp in live_polls[:25]:
+        dname = contestant_display_name(lp)[:22]
+        tot = sum(int(c.get("votes", 0)) for c in (lp.get("candidates") or []))
+        rows.append([make_btn(f"⏹ {dname} ({tot}v)", f"st1:{lp['_id']}", style="danger")])
+
+    rows.append([make_btn("⬅️ ʙᴀᴄᴋ", "m:home", style="primary")])
+
+    if multi_chats:
+        note = "<i>Ek channel mein 2+ posts chal rahe hain — upar wala <b>🏆 STOP ... • 1 WINNER</b> dabao taaki sabse zyada vote wala hi winner bane!</i>"
+    else:
+        note = "<i>Kaun si voting stop karni hai?</i>"
+    await _edit_html(
+        chat_id,
+        msg_id,
+        f"⏹ <b>ꜱᴛᴏᴘ ᴠᴏᴛᴇ</b>\n━━━━━━━━━━━━━━━━━━━━━━\n{note}",
+        {"inline_keyboard": rows},
+    )
+# --- SEND WINNER POST END ---
+
+
+async def stop_single_poll(poll_id: str, owner_uid: int) -> tuple[str, int, str] | None:
+    info = await stop_single_poll_info(poll_id, owner_uid)
+    if not info:
+        return None
+    return info["winner"], info["updated"], info["title"]
 
 async def _send_copy_with_retry(target_id: int, from_chat_id: int, message_id: int) -> dict[str, Any]:
     res = await _copy_message(target_id, from_chat_id, message_id)
@@ -1812,20 +2091,156 @@ async def handle_callback(cq: dict[str, Any]) -> None:
         return
 
     if data == "m:stop":
-        _panel_views.pop(user_id, None)
-        await prune_dead_live_polls(user_id, force=True)
         await tg.answer_callback(cq_id)
-        live_polls = await get_live_polls(user_id)
-        if not live_polls:
-            await _edit_html(chat_id, msg_id, "Abhi aapki koi live voting nahi chal rahi hai.", {"inline_keyboard": [[make_btn("⬅️ ʙᴀᴄᴋ", "m:home", style="primary")]]})
-            return
-        rows = [[make_btn(f"🛑 ꜱᴛᴏᴘ ᴀʟʟ ({len(live_polls)})", "stopall:ask", style="danger")]]
-        for p in live_polls[:20]:
-            total = sum(int(c.get("votes", 0)) for c in p.get("candidates", []))
-            rows.append([make_btn(f"⏹ {p['title'][:24]} ({total} votes)", f"stopask:{p['_id']}", style="danger")])
-        rows.append([make_btn("⬅️ ʙᴀᴄᴋ", "m:home", style="primary")])
-        await _edit_html(chat_id, msg_id, "<b>ᴋᴀᴜɴ ꜱɪ ᴠᴏᴛɪɴɢ ꜱᴛᴏᴘ ᴋᴀʀɴɪ ʜᴀɪ?</b>", {"inline_keyboard": rows})
+        await show_stop_menu(chat_id, user_id, msg_id)
         return
+
+    # --- GROUP STOP HANDLERS START ---
+    if data.startswith("stgrp:"):
+        try:
+            target_cid = int(data.split(":", 1)[1])
+        except ValueError:
+            await tg.answer_callback(cq_id, "Invalid chat.", show_alert=True)
+            return
+        await tg.answer_callback(cq_id, "Stopping & picking winner...")
+        res = await stop_chat_polls(target_cid, user_id)
+        await refresh_owner_views(user_id)
+        if not res:
+            await show_stop_menu(chat_id, user_id, msg_id)
+            return
+        note = "" if res["posted"] else "\n<i>Note: Result post bhejne mein error aaya (Post permission check karo).</i>"
+        btns: list[list[dict[str, Any]]] = []
+        if res.get("winner_url"):
+            btns.append([make_btn("👁  ᴠɪᴇᴡ ᴡɪɴɴᴇʀ ᴘᴏꜱᴛ", url=res["winner_url"], style="success")])
+        if res.get("result_url"):
+            btns.append([make_btn("📋  ᴠɪᴇᴡ ʀᴇꜱᴜʟᴛ ᴘᴏꜱᴛ", url=res["result_url"], style="primary")])
+        btns.append([make_btn("⬅️  ᴘᴀɴᴇʟ", "m:home", style="primary")])
+        await _edit_html(
+            chat_id,
+            msg_id,
+            f"✅ <b>{res['count']}</b> posts stop ho gaye (<b>{html.escape(res['chat_title'])}</b>)\n"
+            f"🏆 <b>ᴡɪɴɴᴇʀ :</b> {html.escape(res['winner'])}{note}",
+            {"inline_keyboard": btns},
+        )
+        return
+
+    if data == "stgrp_all":
+        await tg.answer_callback(cq_id, "Stopping all...")
+        live_polls = await get_live_polls(user_id)
+        seen_chats: set[int] = set()
+        for lp in live_polls:
+            if len(lp.get("candidates") or []) == 1:
+                for pub in (lp.get("published") or []):
+                    seen_chats.add(int(pub.get("chat_id", 0)))
+        done_lines: list[str] = []
+        link_btns: list[list[dict[str, Any]]] = []
+        for cid in list(seen_chats):
+            res = await stop_chat_polls(cid, user_id)
+            if res:
+                done_lines.append(f"• {html.escape(res['chat_title'])} ({res['count']}): 🏆 <b>{html.escape(res['winner'])}</b>")
+                if res.get("winner_url") and len(link_btns) < 6:
+                    link_btns.append([make_btn(f"👁  ᴠɪᴇᴡ ᴡɪɴɴᴇʀ : {res['chat_title'][:16]}", url=res["winner_url"], style="success")])
+        for lp in await get_live_polls(user_id):
+            info = await stop_single_poll_info(lp["_id"], user_id)
+            if info:
+                done_lines.append(f"• {html.escape(info['title'])}: <b>{html.escape(info['winner'])}</b>")
+                if info.get("winner_url") and len(link_btns) < 6:
+                    link_btns.append([make_btn(f"👁  ᴠɪᴇᴡ ᴡɪɴɴᴇʀ : {info['title'][:16]}", url=info["winner_url"], style="success")])
+        await refresh_owner_views(user_id)
+        link_btns.append([make_btn("⬅️  ᴘᴀɴᴇʟ", "m:home", style="primary")])
+        summary = "\n".join(done_lines) if done_lines else "Koi live post nahi mila."
+        await _edit_html(
+            chat_id,
+            msg_id,
+            f"✅ <b>ꜱᴀʙ ꜱᴛᴏᴘ ʜᴏ ɢᴀʏᴇ</b>\n━━━━━━━━━━━━━━━━━━━━━━\n{summary}",
+            {"inline_keyboard": link_btns},
+        )
+        return
+
+    if data.startswith("st1:"):
+        pid = data.split(":", 1)[1]
+        target_p = await db.get_poll(pid, owner_id=user_id)
+        if not target_p:
+            await tg.answer_callback(cq_id, "Already stopped.", show_alert=True)
+            await show_stop_menu(chat_id, user_id, msg_id)
+            return
+        if len(target_p.get("candidates") or []) == 1:
+            t_cids = {int(x.get("chat_id", 0)) for x in (target_p.get("published") or [])}
+            live_polls = await get_live_polls(user_id)
+            shared_cid = None
+            peer_count = 0
+            for cid in t_cids:
+                peers = [
+                    p for p in live_polls
+                    if p["_id"] != pid
+                    and len(p.get("candidates") or []) == 1
+                    and any(int(x.get("chat_id", 0)) == cid for x in (p.get("published") or []))
+                ]
+                if peers:
+                    shared_cid = cid
+                    peer_count = len(peers) + 1
+                    break
+            if shared_cid is not None:
+                cmeta = await _chat_meta_map()
+                cname = (cmeta.get(shared_cid) or {}).get("title", str(shared_cid))
+                await tg.answer_callback(cq_id)
+                kb = {
+                    "inline_keyboard": [
+                        [make_btn(f"🏆 ꜱᴀʙ {peer_count} ꜱᴛᴏᴘ & 1 ᴡɪɴɴᴇʀ", f"stgrp:{shared_cid}", style="success")],
+                        [make_btn("⏹ ꜱɪʀꜰ ɪꜱᴇ ꜱᴛᴏᴘ", f"st1ok:{pid}", style="danger")],
+                        [make_btn("⬅️ ʙᴀᴄᴋ", "m:stop", style="primary")],
+                    ]
+                }
+                await _edit_html(
+                    chat_id,
+                    msg_id,
+                    f"⚠️ <b>{html.escape(cname)}</b> mein <b>{peer_count}</b> live posts chal rahe hain!\n"
+                    "Sabse zyada vote wale ko akela winner banana hai to upar wala button dabao.",
+                    kb,
+                )
+                return
+        await tg.answer_callback(cq_id, "Stopping...")
+        info = await stop_single_poll_info(pid, user_id)
+        await refresh_owner_views(user_id)
+        if not info:
+            await show_stop_menu(chat_id, user_id, msg_id)
+            return
+        btns = []
+        if info.get("winner_url"):
+            btns.append([make_btn("👁  ᴠɪᴇᴡ ᴡɪɴɴᴇʀ ᴘᴏꜱᴛ", url=info["winner_url"], style="success")])
+        if info.get("result_url"):
+            btns.append([make_btn("📋  ᴠɪᴇᴡ ʀᴇꜱᴜʟᴛ ᴘᴏꜱᴛ", url=info["result_url"], style="primary")])
+        btns.append([make_btn("⬅️  ᴘᴀɴᴇʟ", "m:home", style="primary")])
+        await _edit_html(
+            chat_id,
+            msg_id,
+            f"✅ <b>{html.escape(info['title'])}</b> stop ho gaya.\n<b>{html.escape(info['winner'])}</b>",
+            {"inline_keyboard": btns},
+        )
+        return
+
+    if data.startswith("st1ok:"):
+        pid = data.split(":", 1)[1]
+        await tg.answer_callback(cq_id, "Stopping...")
+        info = await stop_single_poll_info(pid, user_id)
+        await refresh_owner_views(user_id)
+        if not info:
+            await show_stop_menu(chat_id, user_id, msg_id)
+            return
+        btns = []
+        if info.get("winner_url"):
+            btns.append([make_btn("👁  ᴠɪᴇᴡ ᴡɪɴɴᴇʀ ᴘᴏꜱᴛ", url=info["winner_url"], style="success")])
+        if info.get("result_url"):
+            btns.append([make_btn("📋  ᴠɪᴇᴡ ʀᴇꜱᴜʟᴛ ᴘᴏꜱᴛ", url=info["result_url"], style="primary")])
+        btns.append([make_btn("⬅️  ᴘᴀɴᴇʟ", "m:home", style="primary")])
+        await _edit_html(
+            chat_id,
+            msg_id,
+            f"✅ <b>{html.escape(info['title'])}</b> stop ho gaya.\n<b>{html.escape(info['winner'])}</b>",
+            {"inline_keyboard": btns},
+        )
+        return
+    # --- GROUP STOP HANDLERS END ---
 
     if data.startswith("stopask:"):
         pid = data.split(":", 1)[1]
