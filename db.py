@@ -57,6 +57,8 @@ class Database:
         await self.state.create_index("user_id", unique=True)
         await self.join_requests.create_index([("chat_id", 1), ("user_id", 1)], unique=True)
 
+        await self.delete_ended_polls()
+
     # ---------- Global Settings (Owner Force Join & Log Group) ----------
     async def get_global(self) -> dict[str, Any]:
         return await self.settings.find_one({"_id": "global"}) or {}
@@ -444,8 +446,7 @@ class Database:
         await self.polls.delete_one({"_id": poll_id})
         await self.votes.delete_many({"poll_id": poll_id})
         if real_oid and await self.get_active_poll_id(real_oid) == poll_id:
-            nxt = await self.polls.find_one({"owner_id": real_oid}, sort=[("created_at", -1)])
-            await self.set_active_poll_id(real_oid, nxt["_id"] if nxt else None)
+            await self.set_active_poll_id(real_oid, None)
 
     async def delete_all_polls(self, owner_id: int) -> list[dict[str, Any]]:
         oid = int(owner_id)
@@ -458,6 +459,35 @@ class Database:
         await self.polls.delete_many({"owner_id": oid})
         await self.set_active_poll_id(oid, None)
         return polls
+
+    async def delete_ended_polls(self) -> int:
+        ended = await self.polls.find({"status": "ended"}, {"_id": 1, "owner_id": 1}).to_list(length=1000)
+        if not ended:
+            return 0
+        pids = [p["_id"] for p in ended]
+        await self.votes.delete_many({"poll_id": {"$in": pids}})
+        await self.polls.delete_many({"_id": {"$in": pids}})
+        await self.settings.update_many(
+            {"active_poll_id": {"$in": pids}},
+            {"$set": {"active_poll_id": None}},
+        )
+        return len(pids)
+
+    async def update_published(self, poll_id: str, published: list[dict[str, Any]]) -> None:
+        await self.polls.update_one({"_id": poll_id}, {"$set": {"published": published}})
+
+    async def remove_published_chat(self, chat_id: int) -> list[str]:
+        cid = int(chat_id)
+        polls = await self.polls.find({"published.chat_id": cid}).to_list(length=500)
+        deleted_titles: list[str] = []
+        for p in polls:
+            alive = [x for x in p.get("published", []) if int(x.get("chat_id", 0)) != cid]
+            if not alive:
+                await self.delete_poll(p["_id"], owner_id=int(p.get("owner_id", 0)))
+                deleted_titles.append(p.get("title", p["_id"]))
+            else:
+                await self.update_published(p["_id"], alive)
+        return deleted_titles
 
     async def upsert_candidate(self, poll_id: str, slot: int, name: str, owner_id: int) -> None:
         oid = int(owner_id)

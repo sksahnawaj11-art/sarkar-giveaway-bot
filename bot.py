@@ -48,6 +48,7 @@ BOT_USERNAME = ""
 BOT_NAME = ""
 _bot_meta_ts = 0.0
 _refresh_tasks: dict[str, asyncio.Task] = {}
+_last_prune: dict[int, float] = {}
 _panel_views: dict[int, tuple[str, int, int]] = {}
 _broadcast_running = False
 _broadcast_cancel = False
@@ -169,6 +170,90 @@ async def _delete_msg(chat_id: int, message_id: int) -> dict[str, Any]:
         )
     except Exception as e:
         return {"ok": False, "error_code": 0, "description": str(e)[:120]}
+
+
+def _is_gone_err(res: dict[str, Any]) -> bool:
+    low = str(res.get("description", "")).lower()
+    return any(
+        k in low
+        for k in (
+            "message to edit not found",
+            "message_id_invalid",
+            "chat not found",
+            "bot was kicked",
+            "bot is not a member",
+            "deactivated",
+        )
+    )
+
+
+async def _probe_post_alive(
+    chat_id: int,
+    message_id: int,
+    poll: dict[str, Any],
+    ucfg: dict[str, Any],
+) -> bool:
+    if not poll.get("candidates"):
+        return True
+    kb = render_poll_keyboard(
+        poll,
+        vote_emoji_id=str(ucfg.get("vote_emoji_id") or ""),
+        vote_emoji_text=str(ucfg.get("vote_emoji_text") or ""),
+    )
+    res = await asyncio.to_thread(
+        _api_post_sync,
+        "editMessageReplyMarkup",
+        {"chat_id": int(chat_id), "message_id": int(message_id), "reply_markup": kb},
+    )
+    if res.get("ok"):
+        return True
+    if _is_gone_err(res):
+        return False
+    return True
+
+
+async def prune_dead_live_polls(owner_id: int | None = None, force: bool = False) -> int:
+    key = int(owner_id) if owner_id is not None else -1
+    now = time.monotonic()
+    if not force and (now - _last_prune.get(key, 0.0)) < 3.0:
+        return 0
+    _last_prune[key] = now
+
+    if owner_id is not None:
+        polls = await get_live_polls(int(owner_id))
+    else:
+        polls = await db.polls.find({"status": "live"}).to_list(length=500)
+
+    removed = 0
+    ucfg_cache: dict[int, dict[str, Any]] = {}
+    for poll in polls:
+        pid = poll["_id"]
+        p_owner = int(poll.get("owner_id", OWNER_ID))
+        pub_list = list(poll.get("published") or [])
+        if not pub_list:
+            await db.delete_poll(pid, owner_id=p_owner)
+            removed += 1
+            continue
+        if p_owner not in ucfg_cache:
+            ucfg_cache[p_owner] = await db.get_user_cfg(p_owner)
+        ucfg = ucfg_cache[p_owner]
+        alive_pubs: list[dict[str, Any]] = []
+        for pub in pub_list:
+            if await _probe_post_alive(int(pub["chat_id"]), int(pub["message_id"]), poll, ucfg):
+                alive_pubs.append(pub)
+        if not alive_pubs:
+            await db.delete_poll(pid, owner_id=p_owner)
+            removed += 1
+            asyncio.create_task(send_log(
+                "🗑 <b>ʟɪᴠᴇ ᴘᴏꜱᴛ ᴀᴜᴛᴏ-ᴄʟᴇᴀʀᴇᴅ</b>\n"
+                "━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"<blockquote>• ᴛɪᴛʟᴇ : <b>{html.escape(poll.get('title', pid))}</b>\n"
+                f"• ʀᴇᴀꜱᴏɴ : Channel/Group se post delete ho gaya\n"
+                f"• ᴛɪᴍᴇ : {fmt_ist(int(time.time()))}</blockquote>"
+            ))
+        elif len(alive_pubs) != len(pub_list):
+            await db.update_published(pid, alive_pubs)
+    return removed
 
 
 def _friendly_err(res: dict[str, Any]) -> tuple[str, bool]:
@@ -307,6 +392,7 @@ async def _sync_bot_identity(force: bool = False) -> None:
 
 
 async def send_panel(chat_id: int, user_id: int, edit_msg_id: int | None = None) -> None:
+    await prune_dead_live_polls(user_id)
     poll = await db.get_active_poll(user_id)
     live_polls = await get_live_polls(user_id)
     await _sync_bot_identity()
@@ -324,6 +410,7 @@ async def send_panel(chat_id: int, user_id: int, edit_msg_id: int | None = None)
 
 
 async def show_live(chat_id: int, user_id: int, edit_msg_id: int | None = None) -> None:
+    await prune_dead_live_polls(user_id, force=True)
     live_polls = await get_live_polls(user_id)
     text = render_live_text(live_polls)
     kb = {
@@ -389,7 +476,7 @@ async def show_candidates(chat_id: int, user_id: int, poll: dict[str, Any], edit
         f"{status_note}"
         "<blockquote>• Button naam bhejo (1 line = 1 button):\n"
         "<code>Vote</code> ya <code>Rocky\nRahul</code>\n"
-        "• Button rename karne ke liye: <code>1: New Name</code>\n"
+        "• Rename: <code>1: New Name</code>\n"
         "• Khaali chhodna ho to <code>skip</code> likho ya Back dabao.</blockquote>"
     )
     if edit_msg_id:
@@ -625,8 +712,8 @@ async def show_bc_failed(chat_id: int, page: int, edit_msg_id: int) -> None:
     await _edit_html(chat_id, edit_msg_id, "\n".join(lines)[:3950], {"inline_keyboard": rows})
 
 
-async def refresh_poll_posts(poll_id: str) -> int:
-    poll = await db.get_poll(poll_id)
+async def refresh_poll_posts(poll_id: str, poll_override: dict[str, Any] | None = None) -> int:
+    poll = poll_override or await db.get_poll(poll_id)
     if not poll:
         return 0
     owner_uid = int(poll.get("owner_id", OWNER_ID))
@@ -637,22 +724,36 @@ async def refresh_poll_posts(poll_id: str) -> int:
         vote_emoji_id=str(ucfg.get("vote_emoji_id") or ""),
         vote_emoji_text=str(ucfg.get("vote_emoji_text") or ""),
     )
+    pub_list = list(poll.get("published") or [])
+    alive_pubs: list[dict[str, Any]] = []
     updated = 0
-    for pub in poll.get("published", []):
-        cid = pub["chat_id"]
-        mid = pub["message_id"]
+    for pub in pub_list:
+        cid = int(pub["chat_id"])
+        mid = int(pub["message_id"])
         if pub.get("has_photo"):
             res = await tg.edit_message_caption(cid, mid, text, kb)
         else:
             res = await _edit_html(cid, mid, text, kb)
         if res.get("ok"):
             updated += 1
+            alive_pubs.append(pub)
         elif res.get("error_code") == 429:
             wait = float(res.get("parameters", {}).get("retry_after", 2))
             await asyncio.sleep(wait + 0.5)
             res2 = await (tg.edit_message_caption(cid, mid, text, kb) if pub.get("has_photo") else _edit_html(cid, mid, text, kb))
             if res2.get("ok"):
                 updated += 1
+                alive_pubs.append(pub)
+            elif not _is_gone_err(res2):
+                alive_pubs.append(pub)
+        elif not _is_gone_err(res):
+            alive_pubs.append(pub)
+
+    if poll_override is None and pub_list:
+        if not alive_pubs:
+            await db.delete_poll(poll_id, owner_id=owner_uid)
+        elif len(alive_pubs) != len(pub_list):
+            await db.update_published(poll_id, alive_pubs)
     return updated
 
 
@@ -713,8 +814,11 @@ async def stop_single_poll(poll_id: str, owner_uid: int) -> tuple[str, int, str]
         return None
     top, winners = compute_winners(fresh.get("candidates", []))
     wtext = "No votes" if not winners else f"{' & '.join(w['name'] for w in winners)} ({top})"
-    await db.update_poll(poll_id, {"status": "ended", "winner_text": wtext}, owner_id=owner_uid)
-    updated = await refresh_poll_posts(poll_id)
+    ended_poll = dict(fresh)
+    ended_poll["status"] = "ended"
+    ended_poll["winner_text"] = wtext
+    updated = await refresh_poll_posts(poll_id, poll_override=ended_poll)
+    await db.delete_poll(poll_id, owner_id=owner_uid)
     return wtext, updated, fresh.get("title", "Poll")
 
 
@@ -1465,33 +1569,32 @@ async def handle_owner_callback(cq_id: str, user_id: int, chat_id: int, msg_id: 
 
 async def show_delpost_menu(chat_id: int, user_id: int, msg_id: int) -> None:
     _panel_views.pop(user_id, None)
+    await prune_dead_live_polls(user_id, force=True)
     polls = await db.list_polls(user_id)
     if not polls:
         await _edit_html(
             chat_id,
             msg_id,
-            "Aapka koi post nahi hai.",
+            "✅ <b>ᴀʙʜɪ ᴋᴏɪ ʟɪᴠᴇ ᴘᴏꜱᴛ ʏᴀ ᴅʀᴀꜰᴛ ɴᴀʜɪ ʜᴀɪ.</b>",
             {"inline_keyboard": [[make_btn("⬅️ ʙᴀᴄᴋ", "m:home", style="primary")]]},
         )
         return
     live_n = sum(1 for p in polls if p.get("status") == "live")
-    end_n = sum(1 for p in polls if p.get("status") == "ended")
-    draft_n = max(0, len(polls) - live_n - end_n)
+    draft_n = max(0, len(polls) - live_n)
     rows: list[list[dict[str, Any]]] = [
-        [make_btn(f"🔥 ᴅᴇʟᴇᴛᴇ ᴀʟʟ ᴘᴏꜱᴛꜱ ({len(polls)})", "dpall:ask", style="danger")]
+        [make_btn(f"🔥 ᴅᴇʟᴇᴛᴇ ᴀʟʟ ({len(polls)})", "dpall:ask", style="danger")]
     ]
     for p in polls[:30]:
-        st = p.get("status", "draft")
-        tag = "LIVE" if st == "live" else ("STOP" if st == "ended" else "DRAFT")
+        tag = "LIVE" if p.get("status") == "live" else "DRAFT"
         tot = sum(int(c.get("votes", 0)) for c in p.get("candidates", []))
         rows.append([make_btn(f"🗑 {p['title'][:20]} • {tag} ({tot}v)", f"dpask:{p['_id']}", style="danger")])
     rows.append([make_btn("⬅️ ʙᴀᴄᴋ", "m:home", style="primary")])
-    extra = f"\n<i>+{len(polls) - 30} aur posts (Delete All se sab hatenge).</i>" if len(polls) > 30 else ""
+    extra = f"\n<i>+{len(polls) - 30} aur items (Delete All se sab hatenge).</i>" if len(polls) > 30 else ""
     text = (
         f"🗑 <b>ᴅᴇʟᴇᴛᴇ ᴘᴏꜱᴛꜱ ({len(polls)})</b>\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"<blockquote>🟢 ʟɪᴠᴇ : {live_n}  •  ⏹ ꜱᴛᴏᴘ : {end_n}  •  📝 ᴅʀᴀꜰᴛ : {draft_n}</blockquote>\n"
-        "<i>Ek-ek karke hatane ke liye post par click karo, ya sab ek saath hatane ke liye Delete All dabao.</i>"
+        f"<blockquote>🟢 ʟɪᴠᴇ : {live_n}  •  📝 ᴅʀᴀꜰᴛ : {draft_n}</blockquote>\n"
+        "<i>Ek-ek hatane ke liye post dabao, ya sab clear karne ke liye Delete All dabao.</i>"
         f"{extra}"
     )
     await _edit_html(chat_id, msg_id, text, {"inline_keyboard": rows})
@@ -1652,6 +1755,7 @@ async def handle_callback(cq: dict[str, Any]) -> None:
 
     if data == "m:stop":
         _panel_views.pop(user_id, None)
+        await prune_dead_live_polls(user_id, force=True)
         await tg.answer_callback(cq_id)
         live_polls = await get_live_polls(user_id)
         if not live_polls:
@@ -1732,13 +1836,10 @@ async def handle_callback(cq: dict[str, Any]) -> None:
     if data == "dpall:ask":
         polls = await db.list_polls(user_id)
         if not polls:
-            await tg.answer_callback(cq_id, "Aapka koi post nahi hai.", show_alert=True)
+            await tg.answer_callback(cq_id, "Koi post nahi hai.", show_alert=True)
             await show_delpost_menu(chat_id, user_id, msg_id)
             return
         await tg.answer_callback(cq_id)
-        live_n = sum(1 for p in polls if p.get("status") == "live")
-        end_n = sum(1 for p in polls if p.get("status") == "ended")
-        draft_n = max(0, len(polls) - live_n - end_n)
         kb = {
             "inline_keyboard": [
                 [
@@ -1750,18 +1851,13 @@ async def handle_callback(cq: dict[str, Any]) -> None:
         await _edit_html(
             chat_id,
             msg_id,
-            f"⚠️ <b>ꜱᴀʙ ᴘᴏꜱᴛ ᴅᴇʟᴇᴛᴇ ᴋᴀʀᴇɪɴ?</b>\n"
-            "━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"<blockquote>• ᴛᴏᴛᴀʟ : <b>{len(polls)}</b>\n"
-            f"• 🟢 ʟɪᴠᴇ : {live_n}  •  ⏹ ꜱᴛᴏᴘ : {end_n}  •  📝 ᴅʀᴀꜰᴛ : {draft_n}</blockquote>\n"
-            "<i>Saare polls, votes, aur channel/group posts hatane ki koshish hogi.</i>",
+            f"⚠️ <b>ꜱᴀʙ ({len(polls)}) ᴘᴏꜱᴛ / ᴅʀᴀꜰᴛ ᴄʟᴇᴀʀ ᴋᴀʀᴇɪɴ?</b>",
             kb,
         )
         return
 
     if data == "dpall:ok":
-        await tg.answer_callback(cq_id, "Deleting all posts...")
-        await _edit_html(chat_id, msg_id, "⏳ <b>ꜱᴀʙ ᴘᴏꜱᴛ ᴅᴇʟᴇᴛᴇ ʜᴏ ʀᴀʜᴇ ʜᴀɪɴ...</b>")
+        await tg.answer_callback(cq_id, "Deleting all...")
         deleted_polls = await db.delete_all_polls(user_id)
         del_total = 0
         del_ok = 0
@@ -1769,26 +1865,24 @@ async def handle_callback(cq: dict[str, Any]) -> None:
             for pub in dp.get("published", []):
                 del_total += 1
                 res = await _delete_msg(pub["chat_id"], pub["message_id"])
-                if res.get("ok"):
+                if res.get("ok") or "not found" in str(res.get("description", "")).lower():
                     del_ok += 1
         await refresh_owner_views(user_id)
         if deleted_polls:
             asyncio.create_task(send_log(
-                "🗑 <b>ᴀʟʟ ɢɪᴠᴇᴀᴡᴀʏꜱ ᴅᴇʟᴇᴛᴇᴅ</b>\n"
+                "🗑 <b>ᴀʟʟ ᴘᴏꜱᴛꜱ ᴄʟᴇᴀʀᴇᴅ</b>\n"
                 "━━━━━━━━━━━━━━━━━━━━━━\n"
                 f"<blockquote>• ʙʏ : {_user_tag(from_user, user_id)}\n"
-                f"• ᴘᴏʟʟꜱ : <b>{len(deleted_polls)}</b>\n"
-                f"• ᴄʜᴀᴛ ᴘᴏꜱᴛꜱ ᴅᴇʟᴇᴛᴇᴅ : {del_ok}/{del_total}\n"
+                f"• ᴄᴏᴜɴᴛ : <b>{len(deleted_polls)}</b>\n"
+                f"• ᴄʜᴀᴛ ᴘᴏꜱᴛꜱ : {del_ok}/{del_total}\n"
                 f"• ᴛɪᴍᴇ : {fmt_ist(int(time.time()))}</blockquote>"
             ))
-        note = ""
-        if del_total > del_ok:
-            note = "\n<i>Note: Kuch channel/group posts Telegram se delete nahi hue (bot ka Delete permission check karo ya already deleted).</i>"
-        post_line = f"\nChat posts deleted: <b>{del_ok}/{del_total}</b>" if del_total else ""
+        post_line = f"\nChat posts cleared: <b>{del_ok}/{del_total}</b>" if del_total else ""
+        note = "\n<i>Kuch Telegram posts permission ki wajah se delete nahi hue.</i>" if del_total > del_ok else ""
         await _edit_html(
             chat_id,
             msg_id,
-            f"✅ <b>{len(deleted_polls)}</b> poll(s) delete ho gaye.{post_line}{note}",
+            f"✅ <b>{len(deleted_polls)}</b> item(s) completely clear ho gaye.{post_line}{note}",
             {"inline_keyboard": [[make_btn("⬅️ ᴘᴀɴᴇʟ", "m:home", style="primary")]]},
         )
         return
@@ -1797,13 +1891,11 @@ async def handle_callback(cq: dict[str, Any]) -> None:
         pid = data.split(":", 1)[1]
         target_p = await db.get_poll(pid, owner_id=user_id)
         if not target_p:
-            await tg.answer_callback(cq_id, "Post nahi mila.", show_alert=True)
+            await tg.answer_callback(cq_id, "Already deleted.", show_alert=True)
             await show_delpost_menu(chat_id, user_id, msg_id)
             return
         await tg.answer_callback(cq_id)
-        st = target_p.get("status", "draft")
-        st_lbl = "🟢 LIVE" if st == "live" else ("⏹ STOP" if st == "ended" else "📝 DRAFT")
-        cands_n = len(target_p.get("candidates", []))
+        st_lbl = "🟢 LIVE" if target_p.get("status") == "live" else "📝 DRAFT"
         tot_v = sum(int(c.get("votes", 0)) for c in target_p.get("candidates", []))
         pub_n = len(target_p.get("published", []))
         kb = {
@@ -1819,9 +1911,8 @@ async def handle_callback(cq: dict[str, Any]) -> None:
             msg_id,
             f"🗑 <b>{html.escape(target_p['title'])}</b> delete karein?\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"<blockquote>• ꜱᴛᴀᴛᴜꜱ : <b>{st_lbl}</b>\n"
-            f"• ɪᴅ : <code>{pid}</code>\n"
-            f"• ʙᴜᴛᴛᴏɴ : {cands_n}  •  ᴠᴏᴛᴇꜱ : {tot_v}  •  ᴘᴏꜱᴛᴇᴅ : {pub_n}</blockquote>",
+            f"<blockquote>• ꜱᴛᴀᴛᴜꜱ : <b>{st_lbl}</b>  •  ɪᴅ : <code>{pid}</code>\n"
+            f"• ᴠᴏᴛᴇꜱ : {tot_v}  •  ᴘᴏꜱᴛᴇᴅ : {pub_n}</blockquote>",
             kb,
         )
         return
@@ -1834,12 +1925,12 @@ async def handle_callback(cq: dict[str, Any]) -> None:
             await show_delpost_menu(chat_id, user_id, msg_id)
             return
         await tg.answer_callback(cq_id, "Deleting...")
-        pub_list = target_p.get("published", [])
+        pub_list = list(target_p.get("published") or [])
         await db.delete_poll(pid, user_id)
         del_ok = 0
         for pub in pub_list:
             res = await _delete_msg(pub["chat_id"], pub["message_id"])
-            if res.get("ok"):
+            if res.get("ok") or "not found" in str(res.get("description", "")).lower():
                 del_ok += 1
         await refresh_owner_views(user_id)
         asyncio.create_task(send_log(
@@ -1847,7 +1938,7 @@ async def handle_callback(cq: dict[str, Any]) -> None:
             "━━━━━━━━━━━━━━━━━━━━━━\n"
             f"<blockquote>• ʙʏ : {_user_tag(from_user, user_id)}\n"
             f"• ᴛɪᴛʟᴇ : <b>{html.escape(target_p['title'])}</b>\n"
-            f"• ᴘᴏꜱᴛꜱ ᴅᴇʟᴇᴛᴇᴅ : {del_ok}/{len(pub_list)}\n"
+            f"• ᴘᴏꜱᴛꜱ ᴄʟᴇᴀʀᴇᴅ : {del_ok}/{len(pub_list)}\n"
             f"• ᴛɪᴍᴇ : {fmt_ist(int(time.time()))}</blockquote>"
         ))
         rem = len(await db.list_polls(user_id))
@@ -1855,10 +1946,8 @@ async def handle_callback(cq: dict[str, Any]) -> None:
         if rem > 0:
             btns.append([make_btn(f"🗑 ᴀᴜʀ ᴅᴇʟᴇᴛᴇ ({rem})", "m:delpost", style="danger")])
         btns.append([make_btn("⬅️ ᴘᴀɴᴇʟ", "m:home", style="primary")])
-        note = ""
-        if len(pub_list) > del_ok:
-            note = "\n<i>Note: Telegram post delete nahi hua (Delete permission check karo ya already deleted).</i>"
-        post_line = f"\nPost deleted: <b>{del_ok}/{len(pub_list)}</b>" if pub_list else ""
+        post_line = f"\nChat post cleared: <b>{del_ok}/{len(pub_list)}</b>" if pub_list else ""
+        note = "\n<i>Note: Channel post permission ki wajah se delete nahi hua.</i>" if len(pub_list) > del_ok else ""
         await _edit_html(
             chat_id,
             msg_id,
@@ -2029,6 +2118,9 @@ async def handle_my_chat_member(upd: dict[str, Any]) -> None:
         actor.get("first_name", ""), actor.get("username"),
     )
 
+    if new_st in ("left", "kicked"):
+        await db.remove_published_chat(chat_id)
+
     was_admin = old_st in ("administrator", "creator")
     is_admin_now = new_st in ("administrator", "creator")
     now_str = fmt_ist(int(time.time()))
@@ -2098,10 +2190,20 @@ async def process_update(upd: dict[str, Any]) -> None:
         log.exception("Update error")
 
 
+async def _auto_prune_loop() -> None:
+    while True:
+        await asyncio.sleep(60)
+        try:
+            await prune_dead_live_polls(None, force=True)
+        except Exception:
+            log.exception("auto_prune error")
+
+
 async def main() -> None:
     global BOT_ID, BOT_USERNAME
     await db.init(OWNER_ID)
     await tg.start()
+    prune_task: asyncio.Task | None = None
     try:
         me = await tg.get_me()
         if not me:
@@ -2110,6 +2212,7 @@ async def main() -> None:
         BOT_USERNAME = me.get("username", "")
         log.info("Started as @%s (%s)", BOT_USERNAME, BOT_ID)
 
+        prune_task = asyncio.create_task(_auto_prune_loop())
         offset = 0
         while True:
             updates = await _get_updates(offset=offset, timeout=30)
@@ -2119,6 +2222,8 @@ async def main() -> None:
             if not updates:
                 await asyncio.sleep(0.5)
     finally:
+        if prune_task:
+            prune_task.cancel()
         for task in list(_refresh_tasks.values()):
             task.cancel()
         await tg.close()

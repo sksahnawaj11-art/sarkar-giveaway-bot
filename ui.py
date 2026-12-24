@@ -198,28 +198,28 @@ def render_owner_text(
     )
     parts = [header]
     if live_polls:
-        lines = ["🟢 <b>ᴍᴇʀᴇ ʟɪᴠᴇ ᴠᴏᴛᴇꜱ :</b>"]
-        for p in live_polls[:4]:
+        lines = ["🟢 <b>ʟɪᴠᴇ ᴠᴏᴛᴇꜱ :</b>"]
+        for p in live_polls[:6]:
             cands = sorted(p.get("candidates", []), key=lambda x: (-int(x.get("votes", 0)), int(x["slot"])))
             total = sum(int(c.get("votes", 0)) for c in cands)
             summary = " • ".join(f"{html.escape(c['name'])}: {int(c.get('votes', 0))}" for c in cands[:3])
             lines.append(f"• <b>{html.escape(p['title'])}</b> — <b>{total}</b>")
             if summary:
                 lines.append(f"  └ {summary}")
-        if len(live_polls) > 4:
-            lines.append(f"<i>+{len(live_polls) - 4} ᴀᴜʀ ʟɪᴠᴇ...</i>")
+        if len(live_polls) > 6:
+            lines.append(f"<i>+{len(live_polls) - 6} ᴀᴜʀ ʟɪᴠᴇ...</i>")
         parts.append("<blockquote>" + "\n".join(lines) + "</blockquote>")
-    elif not poll:
-        parts.append("<blockquote>📌 <b>ꜱᴛᴀᴛᴜꜱ :</b> ᴋᴏɪ ᴀᴄᴛɪᴠᴇ ᴘᴏʟʟ ɴᴀʜɪ ʜᴀɪ</blockquote>")
 
-    if poll:
+    if poll and poll.get("status") == "draft":
         cands = poll.get("candidates", [])
-        total = sum(int(c.get("votes", 0)) for c in cands)
         btn_disp = str(len(cands)) if cands else "ᴀᴜᴛᴏ (ᴠᴏᴛᴇ)"
         parts.append(
-            f"📌 <b>ᴀᴄᴛɪᴠᴇ :</b> {html.escape(poll['title'])}  •  "
-            f"🔘 <b>ʙᴜᴛᴛᴏɴ :</b> {btn_disp}  •  🗳 <b>ᴠᴏᴛᴇꜱ :</b> {total}"
+            f"📝 <b>ᴅʀᴀꜰᴛ :</b> {html.escape(poll['title'])}  •  "
+            f"🔘 <b>ʙᴜᴛᴛᴏɴ :</b> {btn_disp}"
         )
+    elif not live_polls:
+        parts.append("<blockquote>📌 <b>ꜱᴛᴀᴛᴜꜱ :</b> ᴋᴏɪ ʟɪᴠᴇ ᴠᴏᴛɪɴɢ ɴᴀʜɪ ᴄʜᴀʟ ʀᴀʜɪ ʜᴀɪ</blockquote>")
+
     parts.append(promoted_line())
     return "\n".join(parts)
 
