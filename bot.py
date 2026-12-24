@@ -45,6 +45,8 @@ db = Database(MONGO_URI, MONGO_DB_NAME)
 tg = TelegramAPI(BOT_TOKEN)
 BOT_ID = 0
 BOT_USERNAME = ""
+BOT_NAME = ""
+_bot_meta_ts = 0.0
 _refresh_tasks: dict[str, asyncio.Task] = {}
 _panel_views: dict[int, tuple[str, int, int]] = {}
 _broadcast_running = False
@@ -278,10 +280,26 @@ async def ensure_bot_join(
     return False
 
 
+async def _sync_bot_identity(force: bool = False) -> None:
+    global BOT_ID, BOT_USERNAME, BOT_NAME, _bot_meta_ts
+    if not force and BOT_NAME and (time.monotonic() - _bot_meta_ts) < 60:
+        return
+    try:
+        me = await tg.get_me()
+        if me:
+            BOT_ID = int(me["id"])
+            BOT_USERNAME = (me.get("username") or "").strip().lstrip("@")
+            BOT_NAME = (me.get("first_name") or "").strip()
+            _bot_meta_ts = time.monotonic()
+    except Exception:
+        log.exception("get_me refresh error")
+
+
 async def send_panel(chat_id: int, user_id: int, edit_msg_id: int | None = None) -> None:
     poll = await db.get_active_poll(user_id)
     live_polls = await get_live_polls(user_id)
-    text = render_owner_text(poll, live_polls)
+    await _sync_bot_identity()
+    text = render_owner_text(poll, live_polls, bot_name=BOT_NAME, bot_username=BOT_USERNAME)
     kb = render_owner_keyboard(is_owner_user=is_owner(user_id))
     if edit_msg_id:
         res = await _edit_html(chat_id, edit_msg_id, text, kb)
@@ -622,7 +640,7 @@ async def refresh_owner_views(owner_uid: int) -> None:
     poll = await db.get_active_poll(owner_uid)
     live_polls = await get_live_polls(owner_uid)
     if mode == "home":
-        text = render_owner_text(poll, live_polls)
+        text = render_owner_text(poll, live_polls, bot_name=BOT_NAME, bot_username=BOT_USERNAME)
         kb = render_owner_keyboard(is_owner_user=is_owner(owner_uid))
     else:
         text = render_live_text(live_polls)

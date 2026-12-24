@@ -177,9 +177,23 @@ def render_live_text(live_polls: list[dict[str, Any]]) -> str:
     return out[:3900] + "..." if len(out) > 3900 else out
 
 
-def render_owner_text(poll: dict[str, Any] | None, live_polls: list[dict[str, Any]]) -> str:
+def bot_link(bot_name: str = "", bot_username: str = "") -> str:
+    uname = (bot_username or "").strip().lstrip("@")
+    name = (bot_name or "").strip() or (f"@{uname}" if uname else "Giveaway Bot")
+    safe_name = html.escape(name)
+    if uname:
+        return f'<a href="https://t.me/{uname}">{safe_name}</a>'
+    return safe_name
+
+
+def render_owner_text(
+    poll: dict[str, Any] | None,
+    live_polls: list[dict[str, Any]],
+    bot_name: str = "",
+    bot_username: str = "",
+) -> str:
     header = (
-        f"✨ <b>ᴡᴇʟᴄᴏᴍᴇ ᴛᴏ</b> {owner_link()} ✨\n"
+        f"✨ <b>ᴡᴇʟᴄᴏᴍᴇ ᴛᴏ {bot_link(bot_name, bot_username)}</b> ✨\n"
         "━━━━━━━━━━━━━━━━━━━━━━"
     )
     parts = [header]
