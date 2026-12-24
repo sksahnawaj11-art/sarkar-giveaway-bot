@@ -448,3 +448,71 @@ def render_help_text() -> str:
         "6️⃣ <b>ʟɪᴠᴇ ᴠᴏᴛᴇꜱ</b>, <b>ꜱᴛᴏᴘ ᴠᴏᴛᴇ</b>, ᴀᴜʀ <b>ᴅᴇʟᴇᴛᴇ ᴘᴏꜱᴛ</b> ꜱᴇ ꜱᴀʙ ᴄᴏɴᴛʀᴏʟ ᴋᴀʀᴏ."
         "</blockquote>"
     )
+
+# --- WINNER KEEP BUTTONS START ---
+_orig_render_poll_keyboard = render_poll_keyboard
+
+
+def render_poll_keyboard(poll: dict[str, Any], *args: Any, **kwargs: Any) -> dict[str, Any]:
+    if poll.get("status") == "ended":
+        tmp = dict(poll)
+        tmp["status"] = "live"
+        return _orig_render_poll_keyboard(tmp, *args, **kwargs)
+    return _orig_render_poll_keyboard(poll, *args, **kwargs)
+
+
+def render_winner_post_text(poll: dict[str, Any]) -> str:
+    title = html.escape(str(poll.get("title") or "Giveaway")[:120])
+    cands = sorted(
+        poll.get("candidates", []),
+        key=lambda x: (-int(x.get("votes", 0)), int(x.get("slot", 0))),
+    )
+    total = sum(int(c.get("votes", 0)) for c in cands)
+    top = int(cands[0].get("votes", 0)) if cands else 0
+    winners = [c for c in cands if top > 0 and int(c.get("votes", 0)) == top]
+
+    def _vword(n: int) -> str:
+        return "ᴠᴏᴛᴇ" if n == 1 else "ᴠᴏᴛᴇꜱ"
+
+    if winners:
+        shown = [html.escape(str(w.get("name") or "Option")[:40]) for w in winners[:5]]
+        wnames = " &amp; ".join(shown)
+        if len(winners) > 5:
+            wnames += f" +{len(winners) - 5}"
+        if len(winners) == 1:
+            win_line = f"🏆 <b>ᴡɪɴɴᴇʀ : {wnames}</b>\n📊 <b>ᴠᴏᴛᴇꜱ :</b> {top} {_vword(top)}"
+        else:
+            win_line = f"🏆 <b>ᴡɪɴɴᴇʀꜱ (ᴛɪᴇ) : {wnames}</b>\n📊 <b>ᴠᴏᴛᴇꜱ :</b> {top} {_vword(top)} (ᴇᴀᴄʜ)"
+    else:
+        win_line = "ℹ️ <b>ᴋᴏɪ ᴠᴏᴛᴇ ɴᴀʜɪ ᴀᴀʏᴀ</b>"
+
+    lines: list[str] = []
+    if len(cands) > 1 and total > 0:
+        used = 0
+        rank = 0
+        prev_v: int | None = None
+        for i, c in enumerate(cands, 1):
+            v = int(c.get("votes", 0))
+            if prev_v is None or v < prev_v:
+                rank = i
+            prev_v = v
+            badge = "🥇" if (top > 0 and v == top) else ("🥈" if rank == 2 else ("🥉" if rank == 3 else f"{rank}."))
+            cname = html.escape(str(c.get("name") or "Option")[:35])
+            pct = f" ({(v * 100) // total}%)" if total > 0 else ""
+            row = f"{badge} {cname} — <b>{v}</b>{pct}"
+            if lines and used + len(row) > 650:
+                lines.append(f"<i>+{len(cands) - (i - 1)} ᴀᴜʀ ɴᴀᴀᴍ...</i>")
+                break
+            lines.append(row)
+            used += len(row) + 1
+
+    body = ("\n<blockquote>" + "\n".join(lines) + "</blockquote>") if lines else ""
+    return (
+        "🎉 <b>ɢɪᴠᴇᴀᴡᴀʏ ᴡɪɴɴᴇʀ</b> 🎉\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"📌 <b>{title}</b>\n\n"
+        f"{win_line}"
+        f"{body}\n"
+        f"🗳 <b>ᴛᴏᴛᴀʟ ᴠᴏᴛᴇꜱ :</b> {total}"
+    )
+# --- WINNER KEEP BUTTONS END ---

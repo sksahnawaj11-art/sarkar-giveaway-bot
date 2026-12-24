@@ -31,6 +31,7 @@ from ui import (
     render_owner_text,
     render_poll_keyboard,
     render_poll_text,
+    render_winner_post_text,
 )
 
 logging.basicConfig(
@@ -804,6 +805,62 @@ async def refresh_all_live_polls(owner_uid: int) -> None:
         schedule_refresh(p["_id"])
 
 
+
+# --- SEND WINNER POST START ---
+async def send_winner_posts(ended_poll: dict[str, Any]) -> int:
+    pub_list = list(ended_poll.get("published") or [])
+    if not pub_list:
+        return 0
+    text = render_winner_post_text(ended_poll)
+    sent = 0
+    for pub in pub_list:
+        cid = int(pub["chat_id"])
+        mid = int(pub["message_id"])
+        payload: dict[str, Any] = {
+            "chat_id": cid,
+            "text": text,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+            "reply_parameters": {
+                "message_id": mid,
+                "allow_sending_without_reply": True,
+            },
+        }
+        res = await asyncio.to_thread(_api_post_sync, "sendMessage", payload)
+        if not res.get("ok") and res.get("error_code") == 429:
+            wait = float((res.get("parameters") or {}).get("retry_after", 2))
+            await asyncio.sleep(wait + 0.5)
+            res = await asyncio.to_thread(_api_post_sync, "sendMessage", payload)
+        low = str(res.get("description", "")).lower()
+        if (
+            not res.get("ok")
+            and res.get("error_code") == 400
+            and "reply_parameters" in payload
+            and ("reply" in low or "message" in low)
+        ):
+            payload.pop("reply_parameters", None)
+            res = await asyncio.to_thread(_api_post_sync, "sendMessage", payload)
+        if res.get("ok"):
+            sent += 1
+        else:
+            log.warning(
+                "winner post failed in %s (%s): %s",
+                cid,
+                res.get("error_code"),
+                res.get("description"),
+            )
+    if sent < len(pub_list):
+        asyncio.create_task(send_log(
+            "⚠️ <b>ᴡɪɴɴᴇʀ ᴘᴏꜱᴛ ᴘᴀʀᴛɪᴀʟ / ꜰᴀɪʟ</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"<blockquote>• ᴛɪᴛʟᴇ : <b>{html.escape(str(ended_poll.get('title', 'Poll')))}</b>\n"
+            f"• ꜱᴇɴᴛ : {sent}/{len(pub_list)}\n"
+            f"• ᴛɪᴍᴇ : {fmt_ist(int(time.time()))}</blockquote>"
+        ))
+    return sent
+# --- SEND WINNER POST END ---
+
+
 async def stop_single_poll(poll_id: str, owner_uid: int) -> tuple[str, int, str] | None:
     fresh = await db.get_poll(poll_id, owner_id=owner_uid)
     if not fresh:
@@ -818,6 +875,7 @@ async def stop_single_poll(poll_id: str, owner_uid: int) -> tuple[str, int, str]
     ended_poll["status"] = "ended"
     ended_poll["winner_text"] = wtext
     updated = await refresh_poll_posts(poll_id, poll_override=ended_poll)
+    await send_winner_posts(ended_poll)
     await db.delete_poll(poll_id, owner_id=owner_uid)
     return wtext, updated, fresh.get("title", "Poll")
 
